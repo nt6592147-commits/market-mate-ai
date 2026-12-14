@@ -1,0 +1,8 @@
+{
+  "name": "MARKETMATE AI",
+  "description": "AI-powered local market intelligence and shopping platform for Calabar, Cross River State, Nigeria. Discover products, compare market prices, plan budgets, and shop with trusted local sellers.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
