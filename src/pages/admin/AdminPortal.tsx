@@ -3,7 +3,9 @@ import {
   Bell,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   FolderTree,
+  GitMerge,
   LayoutDashboard,
   MapPin,
   Megaphone,
@@ -21,9 +23,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
+import { CalabarStoreMap } from '../../components/CalabarStoreMap';
 import { HorizontalBarChart, SimpleAreaChart, VerticalBarChart } from '../../components/Charts';
 import { useApp } from '../../context/AppContext';
+import { SubscriptionTier } from '../../types';
 import { formatNaira, formatRelativeTime, formatShortDate } from '../../utils/format';
+import {
+  detectDuplicateProducts,
+  resolveCalabarZone,
+  SUBSCRIPTION_PLANS,
+} from '../../utils/geoAndRetail';
 
 export const AdminPortal: React.FC = () => {
   const {
@@ -40,7 +49,13 @@ export const AdminPortal: React.FC = () => {
     notifications,
     flaggedReports,
     announcements,
+    registeredUsers,
+    customerEnquiries,
     updateSellerVerification,
+    updateSellerSubscription,
+    updateSellerCompliance,
+    updateSellerOffer,
+    mergeDuplicateProduct,
     deleteSellerOffer,
     addCategory,
     toggleMarketActive,
@@ -70,6 +85,8 @@ export const AdminPortal: React.FC = () => {
   const pendingReports = priceReports.filter((r) => r.status === 'Pending verification');
   const activeMarketsCount = markets.filter((m) => m.active).length;
 
+  const duplicateGroups = useMemo(() => detectDuplicateProducts(products), [products]);
+
   const uniqueCustomers = useMemo(() => {
     const map = new Map<string, { name: string; phone: string; area: string; orders: number; spend: number }>();
     for (const o of orders) {
@@ -87,23 +104,34 @@ export const AdminPortal: React.FC = () => {
         });
       }
     }
+    for (const u of registeredUsers) {
+      if (u.role === 'customer' && !map.has(u.fullName)) {
+        map.set(u.fullName, {
+          name: u.fullName,
+          phone: u.phone,
+          area: u.calabarZone,
+          orders: 0,
+          spend: 0,
+        });
+      }
+    }
     return Array.from(map.values());
-  }, [orders]);
+  }, [orders, registeredUsers]);
 
   const adminNotifs = notifications.filter((n) => n.role === 'admin' || n.role === 'all');
 
   const navItems = [
-    { id: 'admin-overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'admin-customers', label: 'Customers', icon: Users },
-    { id: 'admin-sellers', label: 'Sellers', icon: Store },
-    { id: 'admin-verification', label: 'Seller Verification', icon: ShieldAlert, badge: pendingSellers.length },
-    { id: 'admin-products', label: 'Products', icon: Package },
+    { id: 'admin-overview', label: 'Overview & Geo Map', icon: LayoutDashboard },
+    { id: 'admin-sellers', label: 'Businesses & Plans', icon: Store },
+    { id: 'admin-verification', label: 'Verification & Compliance', icon: ShieldAlert, badge: pendingSellers.length },
+    { id: 'admin-products', label: 'Products & Duplicates', icon: Package, badge: duplicateGroups.length },
     { id: 'admin-categories', label: 'Categories', icon: FolderTree },
-    { id: 'admin-markets', label: 'Markets', icon: MapPin },
-    { id: 'admin-orders', label: 'Orders', icon: ShoppingBag },
+    { id: 'admin-markets', label: 'Calabar Areas', icon: MapPin },
+    { id: 'admin-customers', label: 'Shoppers', icon: Users },
+    { id: 'admin-orders', label: 'Order Requests', icon: ShoppingBag },
     { id: 'admin-price-reports', label: 'Price Reports', icon: ClipboardCheck, badge: pendingReports.length },
     { id: 'admin-reviews', label: 'Reviews', icon: Star },
-    { id: 'admin-notifications', label: 'Notifications', icon: Bell },
+    { id: 'admin-notifications', label: 'Announcements', icon: Bell },
     { id: 'admin-settings', label: 'Platform Settings', icon: Settings },
   ];
 
@@ -120,11 +148,11 @@ export const AdminPortal: React.FC = () => {
   ];
 
   const sellerGrowth = [
-    { label: 'Jul', value: 3 },
-    { label: 'Aug', value: 6 },
-    { label: 'Sep', value: 8 },
-    { label: 'Oct', value: 10 },
-    { label: 'Nov', value: 11 },
+    { label: 'Jul', value: 5 },
+    { label: 'Aug', value: 9 },
+    { label: 'Sep', value: 12 },
+    { label: 'Oct', value: 15 },
+    { label: 'Nov', value: 18 },
     { label: 'Dec', value: sellers.length, highlight: true },
   ];
 
@@ -132,26 +160,43 @@ export const AdminPortal: React.FC = () => {
     return categories
       .map((c) => ({
         label: c.name,
-        value: products.filter((p) => p.categoryId === c.id).length,
+        value: products.filter((p) => p.categoryId === c.id && !p.id.includes('dup-check')).length,
       }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6);
   }, [categories, products]);
 
-  const marketActivityData = useMemo(() => {
-    return markets.map((m) => ({
-      label: m.name,
-      sublabel: `${sellers.filter((s) => s.marketId === m.id).length} demo sellers`,
-      value: offers.filter((o) => o.marketId === m.id && o.active).length,
-      highlight: m.id === 'mkt-marian',
-    }));
-  }, [markets, sellers, offers]);
+  const geoDistributionData = useMemo(() => {
+    const zones = [
+      'Marian',
+      'Watt Market',
+      '8 Miles',
+      'Ikot Ansa',
+      'Calabar Municipal',
+      'Calabar South',
+    ] as const;
+    return zones.map((zone) => {
+      const zoneSellers = sellers.filter((s) => {
+        const mkt = markets.find((m) => m.id === s.marketId);
+        return (s.zone ?? resolveCalabarZone(mkt?.area ?? mkt?.name ?? 'Marian')) === zone;
+      });
+      const zoneOfferCount = offers.filter(
+        (o) => o.active && zoneSellers.some((s) => s.id === o.sellerId)
+      ).length;
+      return {
+        label: zone,
+        sublabel: `${zoneOfferCount} active offers`,
+        value: zoneSellers.length,
+        highlight: zone === 'Marian',
+      };
+    });
+  }, [sellers, markets, offers]);
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
       <div className="px-5 py-4 border-b border-[#E4E4DD]">
         <BrandLogo onClick={() => navigate({ page: 'admin-overview' })} />
-        <p className="text-[11px] font-medium text-[#6C7872] mt-1">Administration Portal · Demo</p>
+        <p className="text-[11px] font-medium text-[#6C7872] mt-1">Administration & Moderation</p>
       </div>
       <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto" aria-label="Admin dashboard navigation">
         {navItems.map((item) => {
@@ -234,38 +279,50 @@ export const AdminPortal: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate({ page: 'admin-verification' })}
-            className="px-3.5 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md whitespace-nowrap"
-          >
-            Review Pending Approvals ({pendingSellers.length})
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {duplicateGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate({ page: 'admin-products' })}
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 bg-[#FAF6EE] border border-[#EBDDC2] text-[#78490E] text-xs font-semibold rounded-md whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {duplicateGroups.length} Duplicate Candidate{duplicateGroups.length === 1 ? '' : 's'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate({ page: 'admin-verification' })}
+              className="px-3.5 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md whitespace-nowrap"
+            >
+              Pending Approvals ({pendingSellers.length})
+            </button>
+          </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1240px] w-full space-y-6">
-          {/* OVERVIEW */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1260px] w-full space-y-6">
+          {/* OVERVIEW & GEO DISTRIBUTION */}
           {activePage === 'admin-overview' && (
             <>
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#141917]">
-                  Platform Operations Overview
+                  Calabar Retail Intelligence & Platform Governance
                 </h1>
                 <p className="text-xs text-[#6C7872] mt-0.5">
-                  Calabar Marketplace Governance & Simulated Platform Activity Summary (DEMO DATA)
+                  Real-time overview of physical retail businesses, regulatory compliance, duplicate detection, and area coverage across Calabar.
                 </p>
               </div>
 
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
-                  { label: 'Total Customers', value: uniqueCustomers.length },
-                  { label: 'Total Demo Sellers', value: sellers.length },
-                  { label: 'Tracked Products', value: products.length },
-                  { label: 'Total Orders', value: orders.length },
-                  { label: 'Active Markets', value: activeMarketsCount },
-                  { label: 'Pending Seller Approvals', value: pendingSellers.length },
-                  { label: 'Price Reports Logged', value: priceReports.length },
-                  { label: 'Open Moderation Flags', value: flaggedReports.filter((f) => f.status === 'Open').length },
+                  { label: 'Calabar Businesses', value: sellers.length },
+                  { label: 'Active Product Offers', value: offers.filter((o) => o.active).length },
+                  { label: 'Retail Categories', value: categories.length },
+                  { label: 'Active Calabar Hubs', value: activeMarketsCount },
+                  { label: 'Pending Approvals', value: pendingSellers.length },
+                  { label: 'Duplicate Candidates', value: duplicateGroups.length },
+                  { label: 'Store Enquiries', value: customerEnquiries.length },
+                  { label: 'Sponsored Listings', value: offers.filter((o) => o.sponsored && o.active).length },
                 ].map((k) => (
                   <div key={k.label} className="bg-white border border-[#E4E4DD] rounded-xl p-4">
                     <p className="text-xs text-[#6C7872]">{k.label}</p>
@@ -276,106 +333,156 @@ export const AdminPortal: React.FC = () => {
                 ))}
               </div>
 
+              {/* Interactive Calabar Geographical Distribution Map */}
+              <div className="space-y-3">
+                <h2 className="font-display text-lg font-bold text-[#141917]">
+                  Geographical Business Distribution Across Calabar
+                </h2>
+                <CalabarStoreMap
+                  sellers={sellers}
+                  markets={markets}
+                  userArea="Marian"
+                />
+              </div>
+
               {/* Charts Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
                   <div>
-                    <h2 className="text-sm font-semibold text-[#141917]">Orders Over Time (Simulated Demo)</h2>
-                    <p className="text-[11px] text-[#6C7872]">Monthly shopping requests across Calabar markets</p>
+                    <h2 className="text-sm font-semibold text-[#141917]">Businesses by Calabar Area</h2>
+                    <p className="text-[11px] text-[#6C7872]">
+                      Physical store footprint across all 6 Calabar launch zones
+                    </p>
                   </div>
-                  <SimpleAreaChart
-                    data={ordersOverTime}
-                    valueFormatter={(v) => `${v} ord`}
-                    ariaLabel="Simulated orders over time chart"
-                  />
+                  <HorizontalBarChart data={geoDistributionData} valueFormatter={(v) => `${v} stores`} />
                 </div>
 
                 <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
                   <div>
-                    <h2 className="text-sm font-semibold text-[#141917]">Demo Seller Growth</h2>
-                    <p className="text-[11px] text-[#6C7872]">Cumulative onboarded demo stalls in Calabar</p>
+                    <h2 className="text-sm font-semibold text-[#141917]">Tracked Products by Category</h2>
+                    <p className="text-[11px] text-[#6C7872]">Top multi-category retail verticals</p>
+                  </div>
+                  <HorizontalBarChart data={popularCategoriesData} valueFormatter={(v) => `${v} items`} />
+                </div>
+
+                <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#141917]">Business Onboarding Growth</h2>
+                    <p className="text-[11px] text-[#6C7872]">Cumulative retail businesses in Calabar</p>
                   </div>
                   <VerticalBarChart data={sellerGrowth} />
                 </div>
 
                 <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
                   <div>
-                    <h2 className="text-sm font-semibold text-[#141917]">Popular Product Categories</h2>
-                    <p className="text-[11px] text-[#6C7872]">Tracked product listings by category</p>
+                    <h2 className="text-sm font-semibold text-[#141917]">Shopper Activity & Orders</h2>
+                    <p className="text-[11px] text-[#6C7872]">Monthly shopping & reservation activity</p>
                   </div>
-                  <HorizontalBarChart data={popularCategoriesData} valueFormatter={(v) => `${v} products`} />
-                </div>
-
-                <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-[#141917]">Market Activity Breakdown</h2>
-                    <p className="text-[11px] text-[#6C7872]">Active seller offers per Calabar market</p>
-                  </div>
-                  <HorizontalBarChart data={marketActivityData} valueFormatter={(v) => `${v} offers`} />
+                  <SimpleAreaChart
+                    data={ordersOverTime}
+                    valueFormatter={(v) => `${v} req`}
+                    ariaLabel="Platform activity chart"
+                  />
                 </div>
               </div>
             </>
           )}
 
-          {/* CUSTOMERS */}
-          {activePage === 'admin-customers' && (
-            <div className="space-y-4">
-              <h1 className="font-display text-2xl font-bold text-[#141917]">
-                Customers ({uniqueCustomers.length}) · Demo Data
-              </h1>
-              <div className="bg-white border border-[#E4E4DD] rounded-xl overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="bg-[#F8F7F4] border-b border-[#E4E4DD] text-[#6C7872]">
-                      <th className="px-4 py-3 font-medium">Name</th>
-                      <th className="px-4 py-3 font-medium">Phone</th>
-                      <th className="px-4 py-3 font-medium">Calabar Area</th>
-                      <th className="px-4 py-3 font-medium text-right">Orders</th>
-                      <th className="px-4 py-3 font-medium text-right">Total Spend</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E4DD]">
-                    {uniqueCustomers.map((c) => (
-                      <tr key={c.name}>
-                        <td className="px-4 py-3 font-semibold text-[#141917]">{c.name}</td>
-                        <td className="px-4 py-3 text-[#48544E]">{c.phone}</td>
-                        <td className="px-4 py-3 text-[#48544E]">{c.area}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">{c.orders}</td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">{formatNaira(c.spend)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* SELLERS */}
+          {/* BUSINESSES, SUBSCRIPTIONS & COMPLIANCE */}
           {activePage === 'admin-sellers' && (
             <div className="space-y-4">
-              <h1 className="font-display text-2xl font-bold text-[#141917]">
-                All Demo Sellers ({sellers.length})
-              </h1>
+              <div>
+                <h1 className="font-display text-2xl font-bold text-[#141917]">
+                  Calabar Businesses, Subscriptions & Compliance ({sellers.length})
+                </h1>
+                <p className="text-xs text-[#6C7872] mt-0.5">
+                  Manage subscription tiers, featured store placement, OTC pharmacy verification, and 18+ alcohol retail licenses.
+                </p>
+              </div>
               <div className="bg-white border border-[#E4E4DD] rounded-xl overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="bg-[#F8F7F4] border-b border-[#E4E4DD] text-[#6C7872]">
-                      <th className="px-4 py-3 font-medium">Business Name</th>
-                      <th className="px-4 py-3 font-medium">Market</th>
-                      <th className="px-4 py-3 font-medium">Owner</th>
+                      <th className="px-4 py-3 font-medium">Business & Type</th>
+                      <th className="px-4 py-3 font-medium">Area</th>
+                      <th className="px-4 py-3 font-medium">Plan</th>
+                      <th className="px-4 py-3 font-medium">Compliance & Featured</th>
                       <th className="px-4 py-3 font-medium text-right">Listings</th>
-                      <th className="px-4 py-3 font-medium">Verification</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4E4DD]">
                     {sellers.map((s) => {
                       const mkt = markets.find((m) => m.id === s.marketId);
-                      const count = offers.filter((o) => o.sellerId === s.id).length;
+                      const count = offers.filter((o) => o.sellerId === s.id && o.active).length;
                       return (
                         <tr key={s.id}>
-                          <td className="px-4 py-3 font-semibold text-[#141917]">{s.businessName}</td>
-                          <td className="px-4 py-3 text-[#48544E]">{mkt?.name}</td>
-                          <td className="px-4 py-3 text-[#48544E]">{s.ownerName}</td>
+                          <td className="px-4 py-3">
+                            <p className="font-semibold text-[#141917]">{s.businessName}</p>
+                            <p className="text-[11px] text-[#6C7872]">
+                              {s.businessType ?? 'Traditional Market Stall'} · {s.ownerName}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-[#48544E]">{s.zone ?? mkt?.name}</td>
+                          <td className="px-4 py-3">
+                            <select
+                              aria-label={`Subscription tier for ${s.businessName}`}
+                              value={s.subscriptionTier ?? 'FREE'}
+                              onChange={(e) =>
+                                updateSellerSubscription(s.id, e.target.value as SubscriptionTier)
+                              }
+                              className="bg-[#F8F7F4] border border-[#E4E4DD] rounded px-2 py-1 text-[11px] font-semibold"
+                            >
+                              {Object.values(SUBSCRIPTION_PLANS).map((p) => (
+                                <option key={p.tier} value={p.tier}>
+                                  {p.tier}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSellerCompliance(s.id, { featuredBusiness: !s.featuredBusiness })
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  s.featuredBusiness
+                                    ? 'bg-[#FDF6E7] text-[#9A6300] border border-[#F2DFB4]'
+                                    : 'bg-[#F8F7F4] text-[#6C7872] border border-[#E4E4DD]'
+                                }`}
+                              >
+                                {s.featuredBusiness ? 'Featured ★' : 'Featured'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSellerCompliance(s.id, { pharmacyVerified: !s.pharmacyVerified })
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  s.pharmacyVerified
+                                    ? 'bg-[#EEF4FF] text-[#1E3A8A] border border-[#C7DAFF]'
+                                    : 'bg-[#F8F7F4] text-[#6C7872] border border-[#E4E4DD]'
+                                }`}
+                              >
+                                OTC Pharmacy
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSellerCompliance(s.id, { alcoholLicensed: !s.alcoholLicensed })
+                                }
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  s.alcoholLicensed
+                                    ? 'bg-[#FDF2F2] text-[#7F1D1D] border border-[#F5C6CB]'
+                                    : 'bg-[#F8F7F4] text-[#6C7872] border border-[#E4E4DD]'
+                                }`}
+                              >
+                                Alcohol 18+
+                              </button>
+                            </div>
+                          </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">{count}</td>
                           <td className="px-4 py-3">
                             <span
@@ -399,15 +506,15 @@ export const AdminPortal: React.FC = () => {
             </div>
           )}
 
-          {/* SELLER VERIFICATION */}
+          {/* BUSINESS VERIFICATION QUEUE */}
           {activePage === 'admin-verification' && (
             <div className="space-y-4">
               <div>
                 <h1 className="font-display text-2xl font-bold text-[#141917]">
-                  Seller Verification Queue
+                  Business Verification & Regulatory Approvals
                 </h1>
                 <p className="text-xs text-[#6C7872] mt-0.5">
-                  Approve or reject fictional demo seller applications. Verification badges in this prototype simulate trust workflows only.
+                  Verify Calabar retail businesses and approve Pharmacy OTC or 18+ Licensed Alcohol permissions.
                 </p>
               </div>
 
@@ -423,63 +530,137 @@ export const AdminPortal: React.FC = () => {
                     return rank[a.verificationStatus] - rank[b.verificationStatus];
                   })
                   .map((s) => {
-                  const mkt = markets.find((m) => m.id === s.marketId);
-                  return (
-                    <div
-                      key={s.id}
-                      className="bg-white border border-[#E4E4DD] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-sm font-bold text-[#141917]">{s.businessName}</h2>
-                          <span
-                            className={`text-xs font-semibold ${
-                              s.verificationStatus === 'Demo Verified'
-                                ? 'text-[#15803D]'
-                                : s.verificationStatus === 'Rejected'
-                                  ? 'text-[#B91C1C]'
-                                  : 'text-[#B45309]'
-                            }`}
-                          >
-                            · {s.verificationStatus}
-                          </span>
+                    const mkt = markets.find((m) => m.id === s.marketId);
+                    return (
+                      <div
+                        key={s.id}
+                        className="bg-white border border-[#E4E4DD] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h2 className="text-sm font-bold text-[#141917]">{s.businessName}</h2>
+                            <span className="text-[11px] px-2 py-0.5 rounded bg-[#F2F1EC] text-[#48544E]">
+                              {s.businessType ?? 'Traditional Market Stall'}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold ${
+                                s.verificationStatus === 'Demo Verified'
+                                  ? 'text-[#15803D]'
+                                  : s.verificationStatus === 'Rejected'
+                                    ? 'text-[#B91C1C]'
+                                    : 'text-[#B45309]'
+                              }`}
+                            >
+                              · {s.verificationStatus}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#48544E]">
+                            {s.ownerName} · {s.address ?? s.stallNumber} ({s.zone ?? mkt?.name}) · Joined {s.joinedDate}
+                          </p>
+                          <p className="text-xs text-[#6C7872]">{s.description}</p>
                         </div>
-                        <p className="text-xs text-[#48544E]">
-                          {s.ownerName} · {s.stallNumber} ({mkt?.name}) · Joined {s.joinedDate}
-                        </p>
-                        <p className="text-xs text-[#6C7872]">{s.description}</p>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={s.verificationStatus === 'Demo Verified'}
-                          onClick={() => updateSellerVerification(s.id, 'Demo Verified')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 text-white text-xs font-semibold rounded-md"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          disabled={s.verificationStatus === 'Rejected'}
-                          onClick={() => updateSellerVerification(s.id, 'Rejected')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-red-50 disabled:opacity-40 text-xs font-semibold rounded-md"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          Reject
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={s.verificationStatus === 'Demo Verified'}
+                            onClick={() => updateSellerVerification(s.id, 'Demo Verified')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 text-white text-xs font-semibold rounded-md"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={s.verificationStatus === 'Rejected'}
+                            onClick={() => updateSellerVerification(s.id, 'Rejected')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-red-50 disabled:opacity-40 text-xs font-semibold rounded-md"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
             </div>
           )}
 
-          {/* PRODUCTS MODERATION */}
+          {/* PRODUCTS MODERATION & DUPLICATE DETECTION */}
           {activePage === 'admin-products' && (
             <div className="space-y-6">
+              {/* Duplicate Product Detection */}
+              <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <GitMerge className="w-4 h-4 text-[#0F3D2E]" />
+                    <h2 className="text-sm font-bold text-[#141917]">
+                      Duplicate Product Detection ({duplicateGroups.length} detected)
+                    </h2>
+                  </div>
+                  <span className="text-[11px] text-[#6C7872]">
+                    Merging moves all store offers into the canonical product record for clean price comparison.
+                  </span>
+                </div>
+
+                {duplicateGroups.length === 0 ? (
+                  <p className="text-xs text-[#15803D] bg-[#F2F8F5] border border-[#DCE7E0] rounded-lg p-3">
+                    No duplicate product records detected across the Calabar catalogue.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {duplicateGroups.map((grp) => {
+                      const canonical = grp.products[0];
+                      const duplicates = grp.products.slice(1);
+                      return (
+                        <div
+                          key={grp.id}
+                          className="border border-[#EBDDC2] bg-[#FAF6EE] rounded-lg p-4 space-y-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#0F3D2E]">
+                                Canonical Product
+                              </span>
+                              <p className="font-bold text-[#141917]">
+                                {canonical.name} ({canonical.size ?? canonical.defaultUnit})
+                              </p>
+                            </div>
+                            <span className="text-[11px] text-[#78490E] font-semibold">
+                              {duplicates.length} potential duplicate{duplicates.length === 1 ? '' : 's'} · {grp.reason}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-[#EBDDC2] border-t border-[#EBDDC2] pt-2">
+                            {duplicates.map((dup) => (
+                              <div
+                                key={dup.id}
+                                className="py-2 flex flex-wrap items-center justify-between gap-3"
+                              >
+                                <div>
+                                  <p className="font-semibold text-[#141917]">{dup.name}</p>
+                                  <p className="text-[11px] text-[#6C7872]">
+                                    ID: {dup.id} · Brand: {dup.brand ?? 'Unspecified'} · Size: {dup.size ?? dup.defaultUnit}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => mergeDuplicateProduct(dup.id, canonical.id)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md"
+                                >
+                                  <GitMerge className="w-3.5 h-3.5" />
+                                  Merge into Canonical
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {flaggedReports.length > 0 && (
                 <div className="bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-3">
                   <h2 className="text-sm font-bold text-[#141917]">
@@ -491,7 +672,9 @@ export const AdminPortal: React.FC = () => {
                         <div>
                           <p className="font-semibold text-[#141917]">{f.targetName}</p>
                           <p className="text-[#48544E]">{f.reason}</p>
-                          <p className="text-[11px] text-[#6C7872]">Reported by {f.reportedBy} · {f.status}</p>
+                          <p className="text-[11px] text-[#6C7872]">
+                            Reported by {f.reportedBy} · {f.status}
+                          </p>
                         </div>
                         {f.status === 'Open' && (
                           <button
@@ -510,29 +693,47 @@ export const AdminPortal: React.FC = () => {
 
               <div className="space-y-3">
                 <h1 className="font-display text-2xl font-bold text-[#141917]">
-                  Active Marketplace Listings ({offers.length})
+                  Active Retail Listings & Reported Availability ({offers.length})
                 </h1>
                 <div className="bg-white border border-[#E4E4DD] rounded-xl overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="bg-[#F8F7F4] border-b border-[#E4E4DD] text-[#6C7872]">
                         <th className="px-4 py-3 font-medium">Product</th>
-                        <th className="px-4 py-3 font-medium">Demo Seller</th>
-                        <th className="px-4 py-3 font-medium">Market</th>
+                        <th className="px-4 py-3 font-medium">Business</th>
+                        <th className="px-4 py-3 font-medium">Reported Availability</th>
+                        <th className="px-4 py-3 font-medium">Sponsored</th>
                         <th className="px-4 py-3 font-medium text-right">Price / Unit</th>
                         <th className="px-4 py-3 font-medium text-right">Moderation</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E4DD]">
-                      {offers.slice(0, 30).map((off) => {
+                      {offers.slice(0, 40).map((off) => {
                         const prod = products.find((p) => p.id === off.productId);
                         const sel = sellers.find((s) => s.id === off.sellerId);
-                        const mkt = markets.find((m) => m.id === off.marketId);
                         return (
                           <tr key={off.id}>
                             <td className="px-4 py-3 font-semibold text-[#141917]">{prod?.name}</td>
                             <td className="px-4 py-3 text-[#48544E]">{sel?.businessName}</td>
-                            <td className="px-4 py-3 text-[#48544E]">{mkt?.name}</td>
+                            <td className="px-4 py-3">
+                              <span className="font-medium text-[#0F3D2E]">{off.availability}</span>
+                              <span className="text-[11px] text-[#6C7872] block">
+                                Updated {formatRelativeTime(off.lastUpdated)}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => updateSellerOffer(off.id, { sponsored: !off.sponsored })}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  off.sponsored
+                                    ? 'bg-[#FDF6E7] text-[#9A6300]'
+                                    : 'bg-[#F8F7F4] text-[#6C7872]'
+                                }`}
+                              >
+                                {off.sponsored ? 'Sponsored' : 'Standard'}
+                              </button>
+                            </td>
                             <td className="px-4 py-3 text-right font-mono tabular-nums">
                               {formatNaira(off.price)} / {off.unit}
                             </td>
@@ -556,13 +757,48 @@ export const AdminPortal: React.FC = () => {
             </div>
           )}
 
+          {/* SHOPPERS */}
+          {activePage === 'admin-customers' && (
+            <div className="space-y-4">
+              <h1 className="font-display text-2xl font-bold text-[#141917]">
+                Registered & Active Shoppers ({uniqueCustomers.length})
+              </h1>
+              <div className="bg-white border border-[#E4E4DD] rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-[#F8F7F4] border-b border-[#E4E4DD] text-[#6C7872]">
+                      <th className="px-4 py-3 font-medium">Name</th>
+                      <th className="px-4 py-3 font-medium">Phone</th>
+                      <th className="px-4 py-3 font-medium">Calabar Area</th>
+                      <th className="px-4 py-3 font-medium text-right">Orders</th>
+                      <th className="px-4 py-3 font-medium text-right">Total Spend</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E4DD]">
+                    {uniqueCustomers.map((c) => (
+                      <tr key={c.name}>
+                        <td className="px-4 py-3 font-semibold text-[#141917]">{c.name}</td>
+                        <td className="px-4 py-3 text-[#48544E]">{c.phone}</td>
+                        <td className="px-4 py-3 text-[#48544E]">{c.area}</td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums">{c.orders}</td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
+                          {formatNaira(c.spend)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* CATEGORIES */}
           {activePage === 'admin-categories' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-7 bg-white border border-[#E4E4DD] rounded-xl divide-y divide-[#E4E4DD]">
                 <div className="p-4">
                   <h1 className="font-display text-xl font-bold text-[#141917]">
-                    Product Categories ({categories.length})
+                    Retail Categories ({categories.length})
                   </h1>
                 </div>
                 {categories.map((c) => (
@@ -572,7 +808,7 @@ export const AdminPortal: React.FC = () => {
                       <p className="text-xs text-[#6C7872]">{c.description}</p>
                     </div>
                     <span className="font-mono text-xs text-[#48544E] tabular-nums shrink-0">
-                      {products.filter((p) => p.categoryId === c.id).length} items
+                      {products.filter((p) => p.categoryId === c.id && !p.id.includes('dup-check')).length} items
                     </span>
                   </div>
                 ))}
@@ -582,7 +818,7 @@ export const AdminPortal: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!catName.trim()) return;
-                  addCategory(catName, catDesc || 'Custom Calabar grocery category.');
+                  addCategory(catName, catDesc || 'Custom Calabar retail category.');
                   setCatName('');
                   setCatDesc('');
                 }}
@@ -594,7 +830,7 @@ export const AdminPortal: React.FC = () => {
                   required
                   value={catName}
                   onChange={(e) => setCatName(e.target.value)}
-                  placeholder="Category name (e.g., Baby & Toddler)"
+                  placeholder="Category name (e.g., Pet Supplies)"
                   className="w-full bg-[#F8F7F4] border border-[#E4E4DD] rounded-md px-3 py-2 text-sm"
                 />
                 <textarea
@@ -614,12 +850,12 @@ export const AdminPortal: React.FC = () => {
             </div>
           )}
 
-          {/* MARKETS */}
+          {/* CALABAR AREAS & HUBS */}
           {activePage === 'admin-markets' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-7 space-y-3">
                 <h1 className="font-display text-2xl font-bold text-[#141917]">
-                  Managed Markets ({markets.length})
+                  Calabar Commercial Hubs ({markets.length})
                 </h1>
                 {markets.map((m) => (
                   <div
@@ -635,9 +871,7 @@ export const AdminPortal: React.FC = () => {
                       type="button"
                       onClick={() => toggleMarketActive(m.id)}
                       className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 ${
-                        m.active
-                          ? 'bg-[#E6F2EC] text-[#0F3D2E]'
-                          : 'bg-[#F2F1EC] text-[#6C7872]'
+                        m.active ? 'bg-[#E6F2EC] text-[#0F3D2E]' : 'bg-[#F2F1EC] text-[#6C7872]'
                       }`}
                     >
                       {m.active ? 'Active' : 'Disabled'}
@@ -650,20 +884,20 @@ export const AdminPortal: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!mktName.trim() || !mktArea.trim()) return;
-                  addMarket(mktName, mktArea, mktDesc || 'Calabar local trading market.');
+                  addMarket(mktName, mktArea, mktDesc || 'Calabar commercial retail hub.');
                   setMktName('');
                   setMktArea('');
                   setMktDesc('');
                 }}
                 className="lg:col-span-5 bg-white border border-[#E4E4DD] rounded-xl p-5 space-y-4"
               >
-                <h2 className="font-display text-lg font-bold text-[#141917]">Add Market</h2>
+                <h2 className="font-display text-lg font-bold text-[#141917]">Add Commercial Hub</h2>
                 <input
                   type="text"
                   required
                   value={mktName}
                   onChange={(e) => setMktName(e.target.value)}
-                  placeholder="Market name (e.g., Akim Market)"
+                  placeholder="Hub name (e.g., State Housing Retail Strip)"
                   className="w-full bg-[#F8F7F4] border border-[#E4E4DD] rounded-md px-3 py-2 text-sm"
                 />
                 <input
@@ -671,7 +905,7 @@ export const AdminPortal: React.FC = () => {
                   required
                   value={mktArea}
                   onChange={(e) => setMktArea(e.target.value)}
-                  placeholder="Location / Area in Calabar"
+                  placeholder="Area in Calabar"
                   className="w-full bg-[#F8F7F4] border border-[#E4E4DD] rounded-md px-3 py-2 text-sm"
                 />
                 <textarea
@@ -685,7 +919,7 @@ export const AdminPortal: React.FC = () => {
                   type="submit"
                   className="w-full py-2.5 bg-[#0F3D2E] text-white text-xs font-semibold rounded-md"
                 >
-                  Add Market
+                  Add Hub
                 </button>
               </form>
             </div>
@@ -696,7 +930,7 @@ export const AdminPortal: React.FC = () => {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="font-display text-2xl font-bold text-[#141917]">
-                  Platform Orders ({orders.length})
+                  Platform Order Requests ({orders.length})
                 </h1>
                 <select
                   aria-label="Filter orders by status"
@@ -719,7 +953,7 @@ export const AdminPortal: React.FC = () => {
                   <thead>
                     <tr className="bg-[#F8F7F4] border-b border-[#E4E4DD] text-[#6C7872]">
                       <th className="px-4 py-3 font-medium">Order #</th>
-                      <th className="px-4 py-3 font-medium">Customer</th>
+                      <th className="px-4 py-3 font-medium">Shopper</th>
                       <th className="px-4 py-3 font-medium">Method & Area</th>
                       <th className="px-4 py-3 font-medium">Status</th>
                       <th className="px-4 py-3 font-medium text-right">Total</th>
@@ -751,7 +985,7 @@ export const AdminPortal: React.FC = () => {
           {activePage === 'admin-price-reports' && (
             <div className="space-y-4">
               <h1 className="font-display text-2xl font-bold text-[#141917]">
-                Reported Prices Review ({priceReports.length})
+                Observed In-Store Price Reports ({priceReports.length})
               </h1>
               <div className="bg-white border border-[#E4E4DD] rounded-xl divide-y divide-[#E4E4DD]">
                 {priceReports.map((rep) => {
@@ -784,7 +1018,7 @@ export const AdminPortal: React.FC = () => {
                           onClick={() => updatePriceReportStatus(rep.id, 'Seller confirmed')}
                           className="px-3 py-1.5 border border-[#E4E4DD] hover:border-[#0F3D2E] text-xs font-medium rounded-md"
                         >
-                          Seller Confirm
+                          Business Confirm
                         </button>
                       </div>
                     </div>
@@ -798,7 +1032,7 @@ export const AdminPortal: React.FC = () => {
           {activePage === 'admin-reviews' && (
             <div className="space-y-4">
               <h1 className="font-display text-2xl font-bold text-[#141917]">
-                Customer Reviews ({reviews.length})
+                Shopper Reviews ({reviews.length})
               </h1>
               <div className="space-y-3">
                 {reviews.map((r) => (
@@ -846,7 +1080,7 @@ export const AdminPortal: React.FC = () => {
                   required
                   value={annMessage}
                   onChange={(e) => setAnnMessage(e.target.value)}
-                  placeholder="Message shown to shoppers or sellers..."
+                  placeholder="Message shown to shoppers or business owners..."
                   className="w-full bg-[#F8F7F4] border border-[#E4E4DD] rounded-md px-3 py-2 text-sm"
                 />
                 <select
@@ -856,7 +1090,7 @@ export const AdminPortal: React.FC = () => {
                 >
                   <option value="All Users">All Users</option>
                   <option value="Customers">Customers</option>
-                  <option value="Sellers">Sellers</option>
+                  <option value="Sellers">Businesses</option>
                 </select>
                 <button
                   type="submit"
@@ -915,30 +1149,34 @@ export const AdminPortal: React.FC = () => {
           {/* PLATFORM SETTINGS */}
           {activePage === 'admin-settings' && (
             <div className="bg-white border border-[#E4E4DD] rounded-xl p-6 space-y-5 max-w-2xl">
-              <h1 className="font-display text-2xl font-bold text-[#141917]">Platform Settings</h1>
+              <h1 className="font-display text-2xl font-bold text-[#141917]">Platform Governance Settings</h1>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div className="p-3.5 bg-[#F8F7F4] rounded-lg">
-                  <p className="text-[#6C7872]">Primary City</p>
-                  <p className="font-semibold text-[#141917] mt-0.5">Calabar, Cross River State, Nigeria</p>
+                  <p className="text-[#6C7872]">Launch City & Zones</p>
+                  <p className="font-semibold text-[#141917] mt-0.5">
+                    Calabar (Marian, Watt, 8 Miles, Ikot Ansa, Municipal, South)
+                  </p>
                 </div>
                 <div className="p-3.5 bg-[#F8F7F4] rounded-lg">
                   <p className="text-[#6C7872]">Default Currency</p>
                   <p className="font-semibold text-[#141917] mt-0.5">Nigerian Naira (₦ / NGN)</p>
                 </div>
                 <div className="p-3.5 bg-[#F8F7F4] rounded-lg">
-                  <p className="text-[#6C7872]">Unit Equivalence Rule</p>
-                  <p className="font-semibold text-[#141917] mt-0.5">Enforced (Compare matching units only)</p>
+                  <p className="text-[#6C7872]">Spec-Safe Comparison Engine</p>
+                  <p className="font-semibold text-[#141917] mt-0.5">Enforced (Identical unit, size & packaging only)</p>
                 </div>
                 <div className="p-3.5 bg-[#F8F7F4] rounded-lg">
-                  <p className="text-[#6C7872]">AI Grounding Mode</p>
-                  <p className="font-semibold text-[#141917] mt-0.5">Local Calabar Record Retrieval (Zero Hallucination)</p>
+                  <p className="text-[#6C7872]">Regulatory Safeguards</p>
+                  <p className="font-semibold text-[#141917] mt-0.5">
+                    Rx-drugs blocked · OTC Pharmacy verified · 18+ Alcohol licensed
+                  </p>
                 </div>
               </div>
               <div className="pt-4 border-t border-[#E4E4DD] flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-sm font-semibold text-[#141917]">Restore Original Demo Dataset</p>
+                  <p className="text-sm font-semibold text-[#141917]">Restore Original Calabar Dataset</p>
                   <p className="text-xs text-[#6C7872]">
-                    Clears browser localStorage changes and restores all sample Calabar sellers, products, and orders.
+                    Clears localStorage changes and restores all sample Calabar retail stores, products, and enquiries.
                   </p>
                 </div>
                 <button

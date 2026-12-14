@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
 import {
   Bell,
+  Camera,
   ChevronDown,
   ClipboardList,
   HardDriveDownload,
+  LogIn,
+  LogOut,
   MapPin,
   Menu,
   Package,
@@ -14,10 +17,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { AuthModal } from '../../components/AuthModal';
 import { BrandLogo } from '../../components/BrandLogo';
+import { ProductPhotoScannerModal } from '../../components/ProductPhotoScannerModal';
 import { useApp } from '../../context/AppContext';
-import { CALABAR_AREAS } from '../../data/seedData';
 import { formatRelativeTime } from '../../utils/format';
+import { CALABAR_ZONES } from '../../utils/geoAndRetail';
 
 export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
@@ -35,6 +40,9 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     simulatedOffline,
     setSimulatedOffline,
     offlineCacheMeta,
+    currentUser,
+    logoutAccount,
+    recordSearchQuery,
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -43,6 +51,8 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const [profileOpen, setProfileOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [photoScannerOpen, setPhotoScannerOpen] = useState(false);
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const customerNotifs = notifications.filter((n) => n.role === 'customer' || n.role === 'all');
@@ -50,15 +60,16 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const primaryLinks = [
     { id: 'home', label: 'Home' },
-    { id: 'explore', label: 'Explore' },
-    { id: 'markets', label: 'Markets' },
-    { id: 'sellers', label: 'Sellers' },
+    { id: 'explore', label: 'Discover' },
+    { id: 'sellers', label: 'Businesses' },
+    { id: 'markets', label: 'Areas & Map' },
     { id: 'compare', label: 'Compare' },
     { id: 'assistant', label: 'AI Assistant' },
   ];
 
   const handleQuickSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    if (quickQuery.trim()) recordSearchQuery(quickQuery.trim());
     navigate({ page: 'explore', searchQuery: quickQuery.trim(), categoryFilter: '', marketFilter: '' });
     setQuickSearchOpen(false);
   };
@@ -71,7 +82,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     <div className="min-h-screen flex flex-col bg-[#F8F7F4] text-[#141917] overflow-x-clip">
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-[#E4E4DD]">
         <div className="max-w-[1360px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
-          {/* Zone 1: Brand */}
+          {/* Zone 1: Brand & Calabar Area Selector */}
           <div className="flex items-center gap-3 sm:gap-4 min-w-0 shrink-0">
             <BrandLogo onClick={() => navigate({ page: 'home' })} />
             <div className="relative hidden xl:block">
@@ -82,36 +93,33 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                   setNotifOpen(false);
                   setProfileOpen(false);
                 }}
-                aria-label="Select Calabar location"
-                className="inline-flex items-center gap-1.5 text-xs text-[#48544E] hover:text-[#0F3D2E] py-1.5 px-2 rounded-md hover:bg-[#F2F1EC] transition-colors whitespace-nowrap"
+                aria-label="Select Calabar area"
+                className="inline-flex items-center gap-1.5 text-xs text-[#48544E] hover:text-[#0F3D2E] py-1.5 px-2.5 rounded-md border border-[#E4E4DD] bg-[#FAF9F6] hover:bg-[#F2F1EC] transition-colors whitespace-nowrap"
               >
                 <MapPin className="w-3.5 h-3.5 text-[#0F3D2E]" />
-                <span className="max-w-[155px] truncate">{selectedLocation.replace('Calabar — ', '')}</span>
+                <span className="max-w-[140px] truncate font-medium">{selectedLocation}</span>
                 <ChevronDown className="w-3 h-3" />
               </button>
               {locationOpen && (
-                <div className="absolute left-0 mt-1.5 w-64 bg-white border border-[#E4E4DD] rounded-lg shadow-lg py-1.5 z-50">
+                <div className="absolute left-0 mt-1.5 w-60 bg-white border border-[#E4E4DD] rounded-lg shadow-lg py-1.5 z-50">
                   <div className="px-3 py-1.5 text-[11px] font-medium text-[#6C7872] border-b border-[#E4E4DD]">
-                    Calabar, Cross River State
+                    Calabar Areas (Distance Reference)
                   </div>
-                  {CALABAR_AREAS.map((area) => {
-                    const val = `Calabar — ${area}`;
-                    return (
-                      <button
-                        key={area}
-                        type="button"
-                        onClick={() => {
-                          setSelectedLocation(val);
-                          setLocationOpen(false);
-                        }}
-                        className={`w-full text-left px-3 py-2 text-xs hover:bg-[#F2F8F5] transition-colors ${
-                          selectedLocation === val ? 'font-semibold text-[#0F3D2E]' : 'text-[#141917]'
-                        }`}
-                      >
-                        {area}
-                      </button>
-                    );
-                  })}
+                  {CALABAR_ZONES.map((zone) => (
+                    <button
+                      key={zone}
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocation(zone);
+                        setLocationOpen(false);
+                      }}
+                      className={`w-full text-left px-3 py-2 text-xs hover:bg-[#F2F8F5] transition-colors ${
+                        selectedLocation === zone ? 'font-semibold text-[#0F3D2E] bg-[#F2F8F5]' : 'text-[#141917]'
+                      }`}
+                    >
+                      {zone}, Calabar
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -151,15 +159,25 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             })}
           </nav>
 
-          {/* Zone 3: Utility & Cart Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Zone 3: Utility & Discovery Actions */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setQuickSearchOpen((v) => !v)}
               aria-label="Search products"
-              className="w-9 h-9 rounded-md flex items-center justify-center text-[#48544E] hover:text-[#0F3D2E] hover:bg-[#F2F1EC] transition-colors"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md flex items-center justify-center text-[#48544E] hover:text-[#0F3D2E] hover:bg-[#F2F1EC] transition-colors"
             >
               <Search className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPhotoScannerOpen(true)}
+              aria-label="Search by product photo"
+              title="Visual Product Recognition"
+              className="hidden sm:flex w-9 h-9 rounded-md items-center justify-center text-[#48544E] hover:text-[#0F3D2E] hover:bg-[#F2F1EC] transition-colors"
+            >
+              <Camera className="w-4 h-4" />
             </button>
 
             <button
@@ -262,7 +280,18 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
               </span>
             </button>
 
-            {/* Profile */}
+            {/* Sign In / Profile */}
+            {!currentUser ? (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-9 rounded-md border border-[#E4E4DD] bg-white hover:border-[#0F3D2E] text-xs font-semibold text-[#141917] transition-colors whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#0F3D2E]" />
+                <span>Sign In</span>
+              </button>
+            ) : null}
+
             <div className="relative hidden sm:block">
               <button
                 type="button"
@@ -279,8 +308,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
               {profileOpen && (
                 <div className="absolute right-0 mt-1.5 w-56 bg-white border border-[#E4E4DD] rounded-lg shadow-xl py-1.5 z-50">
                   <div className="px-3.5 py-2 border-b border-[#E4E4DD]">
-                    <p className="text-xs font-semibold text-[#141917] truncate">{customerProfile.name}</p>
-                    <p className="text-[11px] text-[#6C7872] truncate">{customerProfile.email}</p>
+                    <p className="text-xs font-semibold text-[#141917] truncate">
+                      {currentUser ? currentUser.fullName : customerProfile.name}
+                    </p>
+                    <p className="text-[11px] text-[#6C7872] truncate">
+                      {currentUser ? currentUser.email : customerProfile.email}
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -291,18 +324,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                     className="w-full text-left px-3.5 py-2 text-xs text-[#141917] hover:bg-[#F2F8F5] flex items-center gap-2"
                   >
                     <User className="w-3.5 h-3.5 text-[#6C7872]" />
-                    My Account & Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      navigate({ page: 'orders' });
-                    }}
-                    className="w-full text-left px-3.5 py-2 text-xs text-[#141917] hover:bg-[#F2F8F5] flex items-center gap-2"
-                  >
-                    <Package className="w-3.5 h-3.5 text-[#6C7872]" />
-                    Orders & Tracking
+                    My Account & Favourites
                   </button>
                   <button
                     type="button"
@@ -319,12 +341,23 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                     type="button"
                     onClick={() => {
                       setProfileOpen(false);
+                      navigate({ page: 'orders' });
+                    }}
+                    className="w-full text-left px-3.5 py-2 text-xs text-[#141917] hover:bg-[#F2F8F5] flex items-center gap-2"
+                  >
+                    <Package className="w-3.5 h-3.5 text-[#6C7872]" />
+                    Order & Pickup Requests
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
                       navigate({ page: 'price-reports' });
                     }}
                     className="w-full text-left px-3.5 py-2 text-xs text-[#141917] hover:bg-[#F2F8F5] flex items-center gap-2"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-[#6C7872]" />
-                    Community Price Reports
+                    Report Inaccurate Price
                   </button>
                   <button
                     type="button"
@@ -337,6 +370,31 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                     <HardDriveDownload className="w-3.5 h-3.5 text-[#0F3D2E]" />
                     Offline Cache (IndexedDB)
                   </button>
+                  {currentUser ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        logoutAccount();
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-xs text-red-700 hover:bg-red-50 flex items-center gap-2 border-t border-[#E4E4DD]"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Sign Out
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        setAuthModalOpen(true);
+                      }}
+                      className="w-full text-left px-3.5 py-2 text-xs font-semibold text-[#0F3D2E] hover:bg-[#F2F8F5] flex items-center gap-2 border-t border-[#E4E4DD]"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Register / List Your Business
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -484,10 +542,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           <div className="space-y-3">
             <BrandLogo onClick={() => navigate({ page: 'home' })} />
             <p className="text-xs text-[#48544E] leading-relaxed">
-              MARKETMATE AI — Shop smarter. Spend better. Local market intelligence and transparent price comparison starting in Calabar, Cross River State, Nigeria.
+              MARKETMATE AI — Find it. Compare it. Get it. AI-powered local retail product discovery and price intelligence connecting Calabar shoppers with nearby physical stores.
             </p>
             <p className="text-[11px] text-[#6C7872]">
-              Demonstration Prototype: All sellers, prices, orders, and price histories shown are DEMO DATA for evaluation.
+              Calabar Pilot Dataset · Prices & availability are reported by local businesses with last-updated timestamps.
             </p>
           </div>
 
@@ -576,6 +634,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </div>
         </div>
       </footer>
+      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <ProductPhotoScannerModal
+        open={photoScannerOpen}
+        onClose={() => setPhotoScannerOpen(false)}
+        mode="customer"
+      />
     </div>
   );
 };

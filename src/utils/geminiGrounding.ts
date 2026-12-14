@@ -3,11 +3,16 @@ import type {
   AssistantMessage,
   AssistantProductCard,
   AssistantSuggestedItem,
+  BusinessType,
+  CalabarZone,
+  GeoCoordinates,
   Market,
   Product,
   ProductOffer,
+  RegulatoryType,
   Seller,
 } from '../types.ts';
+import { getSellerCoordinates, resolveCalabarZone } from './geoAndRetail.ts';
 
 function formatRelativeTimeSafe(isoString: string, nowMs: number = Date.now()): string {
   const then = new Date(isoString).getTime();
@@ -30,9 +35,19 @@ export interface CatalogOfferSnapshot {
   offerId: string;
   productId: string;
   productName: string;
+  brand?: string;
+  size?: string;
+  packaging?: string;
   categoryId: string;
+  regulatoryType?: RegulatoryType;
   sellerId: string;
   sellerName: string;
+  businessType?: BusinessType;
+  address?: string;
+  phone?: string;
+  whatsapp?: string;
+  zone?: CalabarZone;
+  coordinates?: GeoCoordinates;
   marketId: string;
   marketName: string;
   price: number;
@@ -40,6 +55,7 @@ export interface CatalogOfferSnapshot {
   availability: ProductOffer['availability'];
   freshness: ProductOffer['freshness'];
   lastUpdated: string;
+  sponsored?: boolean;
   image: string;
 }
 
@@ -60,6 +76,12 @@ export interface GeminiStructuredResponse {
     offerIds: string[];
     unitNote: string;
   };
+  multiComparisons?: Array<{
+    productQuery: string;
+    categoryLabel: string;
+    offerIds: string[];
+    unitNote: string;
+  }>;
   shoppingList?: {
     title: string;
     budget: number;
@@ -73,8 +95,7 @@ export interface GeminiStructuredResponse {
 }
 
 /**
- * Builds a compact, grounded catalog snapshot from live app state to send to `/api/assistant`.
- * Keeps payload lean while preserving every active offer, exact Naira price, and measurement unit.
+ * Builds a grounded catalog snapshot from live app state to send to `/api/assistant` and `/api/vision/identify-product`.
  */
 export function buildCatalogSnapshot(
   products: Product[],
@@ -92,13 +113,27 @@ export function buildCatalogSnapshot(
       const product = productMap.get(o.productId);
       const seller = sellerMap.get(o.sellerId);
       const market = marketMap.get(o.marketId);
+      const zone = seller?.zone ?? market?.zone ?? resolveCalabarZone(market?.name);
+      const coordinates = seller
+        ? getSellerCoordinates(seller, markets)
+        : market?.coordinates ?? { lat: 4.9757, lng: 8.3417 };
       return {
         offerId: o.id,
         productId: o.productId,
         productName: product?.name ?? 'Unknown Product',
+        brand: product?.brand,
+        size: o.sizeLabel || product?.size,
+        packaging: o.packagingLabel || product?.packaging,
         categoryId: product?.categoryId ?? '',
+        regulatoryType: product?.regulatoryType ?? 'standard',
         sellerId: o.sellerId,
         sellerName: seller?.businessName ?? 'Demo Seller',
+        businessType: seller?.businessType ?? 'Retail Store',
+        address: seller?.address || seller?.stallNumber || market?.area,
+        phone: seller?.phone,
+        whatsapp: seller?.whatsapp || seller?.phone,
+        zone,
+        coordinates,
         marketId: o.marketId,
         marketName: market?.name ?? 'Calabar Market',
         price: o.price,
@@ -106,46 +141,54 @@ export function buildCatalogSnapshot(
         availability: o.availability,
         freshness: o.freshness,
         lastUpdated: o.lastUpdated,
+        sponsored: o.sponsored,
         image: product?.image ?? '',
       };
     });
 }
 
 /**
- * Formats the system instruction and grounding context for Gemini.
- * Explicitly instructs Gemini to cite only real offerIds from the Calabar dataset
- * and never compare prices across incompatible measurement units.
+ * Formats the system instruction and grounding context for Gemini across all 12 retail categories
+ * and 6 Calabar areas (Marian, Watt Market, 8 Miles, Ikot Ansa, Calabar Municipal, Calabar South).
  */
 export function buildGeminiPromptContext(payload: GeminiAssistantRequestPayload): {
   systemInstruction: string;
   userPrompt: string;
 } {
   const systemInstruction = [
-    'You are MarketMate Assistant, a practical local market intelligence and grocery shopping companion for Calabar, Cross River State, Nigeria.',
-    'Currency is Nigerian Naira (₦). Markets covered: Marian Market, Watt Market, Ikot Ansa Market, and 8 Miles Market.',
-    'CRITICAL GROUNDING RULES:',
-    '1. ONLY recommend products, sellers, markets, and prices present in the provided CALABAR_CATALOG JSON. NEVER invent prices, sellers, or offerIds.',
-    '2. Every offerId you return in recommendedOfferIds, comparison.offerIds, or shoppingList.items MUST exist verbatim in CALABAR_CATALOG.',
-    '3. UNIT-SAFE COMPARISONS: Never compare prices across different measurement units (e.g., do not compare a mudu to a 5kg bag or a heap to a paint bucket). Mention unit differences clearly in comparison.unitNote.',
-    '4. BUDGET DISCIPLINE: When generating a shoppingList for a Naira budget, ensure sum(offer.price * quantity) <= budget using the exact prices in CALABAR_CATALOG, and exclude Out of stock offers.',
-    '5. HONESTY: If the user asks for an item not in CALABAR_CATALOG, state honestly that there are no current Calabar demo listings for that item and suggest close available staples.',
-    '6. STYLE: Keep replyText warm, concise (2-4 sentences), practical for Calabar shoppers, and free of markdown code fences.',
+    'You are MARKETMATE AI, an AI-powered local retail product discovery and shopping intelligence assistant for Calabar, Cross River State, Nigeria.',
+    'Tagline: "Find it. Compare it. Get it." Customers discover products online, compare prices across physical Calabar stores (supermarkets, minimarts, verified pharmacies, cosmetics stores, licensed wine & beverage stores, electronics stores, and market stalls), and visit stores in person.',
+    'Currency is Nigerian Naira (₦). Areas covered: Marian, Watt Market, 8 Miles, Ikot Ansa, Calabar Municipal, and Calabar South.',
+    'CRITICAL GROUNDING & COMPLIANCE RULES:',
+    '1. ZERO HALLUCINATION: ONLY cite products, brands, businesses, locations, availability, and Naira prices that exist verbatim in CALABAR_CATALOG. NEVER invent prices, businesses, addresses, or offerIds.',
+    '2. Every offerId returned in recommendedOfferIds, comparison.offerIds, multiComparisons[].offerIds, or shoppingList.items MUST exist verbatim in CALABAR_CATALOG.',
+    '3. SPEC-SAFE COMPARISONS: Never compare products with different sizes, quantities, packaging, or units as identical (e.g., never compare 250ml vs 400ml, 70g pack vs 40-pack carton, or mudu vs 5kg bag). Explain unit/size equivalence clearly in unitNote.',
+    '4. MULTI-ITEM QUERIES: When a customer asks for multiple items across different categories (e.g., Nivea body lotion, Indomie noodles, a cleaning product, and wine), populate multiComparisons with one comparison block per matched item AND include best offers in recommendedOfferIds.',
+    '5. REGULATORY GUARDRAILS: Never provide medical diagnoses or recommend prescription-only drugs (OTC items from verified pharmacies only). Mention 18+ in-store verification for alcoholic wine listings from licensed retailers.',
+    '6. BUDGET DISCIPLINE: When generating a shoppingList for a Naira budget, ensure sum(offer.price * quantity) <= budget using exact CALABAR_CATALOG prices and exclude Out of stock offers.',
+    '7. HONESTY: If an item is not in CALABAR_CATALOG, clearly state that no current verified Calabar store listings match it and suggest close available items.',
+    '8. STYLE: Keep replyText clear, practical, warm, concise (2-5 plain sentences), and free of markdown code fences.',
   ].join('\n');
 
   const compactCatalog = payload.catalog.map((c) => ({
     offerId: c.offerId,
     product: c.productName,
-    seller: c.sellerName,
-    market: c.marketName,
+    brand: c.brand || '',
+    size: c.size || '',
+    category: c.categoryId,
+    business: c.sellerName,
+    businessType: c.businessType || 'Retail Store',
+    area: c.zone || c.marketName,
     priceNGN: c.price,
     unit: c.unit,
     stock: c.availability,
+    regulatory: c.regulatoryType || 'standard',
   }));
 
   const recentHistory = payload.history.slice(-6);
 
   const sections = [
-    `MARKETS:\n${JSON.stringify(payload.markets)}`,
+    `CALABAR_AREAS_AND_HUBS:\n${JSON.stringify(payload.markets)}`,
     `CALABAR_CATALOG (${compactCatalog.length} active offers):\n${JSON.stringify(compactCatalog)}`,
   ];
 
@@ -175,9 +218,59 @@ export function buildGeminiPromptContext(payload: GeminiAssistantRequestPayload)
   };
 }
 
+function toComparisonRow(offer: CatalogOfferSnapshot): AssistantComparisonRow {
+  return {
+    offerId: offer.offerId,
+    productId: offer.productId,
+    productName: offer.productName,
+    sellerId: offer.sellerId,
+    sellerName: offer.sellerName,
+    businessType: offer.businessType,
+    marketName: offer.marketName,
+    address: offer.address,
+    phone: offer.phone,
+    whatsapp: offer.whatsapp,
+    coordinates: offer.coordinates,
+    brand: offer.brand,
+    size: offer.size,
+    sponsored: offer.sponsored,
+    price: offer.price,
+    unit: offer.unit,
+    lastUpdated: formatRelativeTimeSafe(offer.lastUpdated),
+    freshness: offer.freshness,
+    availability: offer.availability,
+  };
+}
+
+function toProductCard(offer: CatalogOfferSnapshot): AssistantProductCard {
+  return {
+    offerId: offer.offerId,
+    productId: offer.productId,
+    productName: offer.productName,
+    sellerId: offer.sellerId,
+    sellerName: offer.sellerName,
+    businessType: offer.businessType,
+    marketName: offer.marketName,
+    address: offer.address,
+    phone: offer.phone,
+    whatsapp: offer.whatsapp,
+    coordinates: offer.coordinates,
+    brand: offer.brand,
+    size: offer.size,
+    sponsored: offer.sponsored,
+    regulatoryType: offer.regulatoryType,
+    price: offer.price,
+    unit: offer.unit,
+    freshness: offer.freshness,
+    availability: offer.availability,
+    lastUpdated: formatRelativeTimeSafe(offer.lastUpdated),
+    image: offer.image,
+  };
+}
+
 /**
  * Hydrates Gemini's structured offerId references strictly against the verified catalog snapshot.
- * Guarantees zero hallucinated prices, sellers, or negative budget math.
+ * Guarantees zero hallucinated prices, businesses, locations, or negative budget math.
  */
 export function hydrateGeminiResponse(
   raw: GeminiStructuredResponse,
@@ -187,7 +280,7 @@ export function hydrateGeminiResponse(
   const now = new Date().toISOString();
   const msgId = `msg-gemini-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-  // 1. Hydrate product cards
+  // 1. Hydrate product cards (up to 8 for multi-category queries)
   let products: AssistantProductCard[] | undefined;
   if (Array.isArray(raw.recommendedOfferIds) && raw.recommendedOfferIds.length > 0) {
     const seen = new Set<string>();
@@ -197,26 +290,15 @@ export function hydrateGeminiResponse(
       const offer = offerMap.get(id);
       if (!offer) continue;
       seen.add(id);
-      hydrated.push({
-        offerId: offer.offerId,
-        productId: offer.productId,
-        productName: offer.productName,
-        sellerName: offer.sellerName,
-        marketName: offer.marketName,
-        price: offer.price,
-        unit: offer.unit,
-        freshness: offer.freshness,
-        availability: offer.availability,
-        image: offer.image,
-      });
-      if (hydrated.length >= 6) break;
+      hydrated.push(toProductCard(offer));
+      if (hydrated.length >= 8) break;
     }
     if (hydrated.length > 0) {
       products = hydrated;
     }
   }
 
-  // 2. Hydrate comparison table
+  // 2. Hydrate single comparison table
   let comparisons: AssistantMessage['comparisons'];
   if (raw.comparison && Array.isArray(raw.comparison.offerIds) && raw.comparison.offerIds.length > 0) {
     const seen = new Set<string>();
@@ -226,17 +308,7 @@ export function hydrateGeminiResponse(
       const offer = offerMap.get(id);
       if (!offer) continue;
       seen.add(id);
-      rows.push({
-        offerId: offer.offerId,
-        productName: offer.productName,
-        sellerName: offer.sellerName,
-        marketName: offer.marketName,
-        price: offer.price,
-        unit: offer.unit,
-        lastUpdated: formatRelativeTimeSafe(offer.lastUpdated),
-        freshness: offer.freshness,
-        availability: offer.availability,
-      });
+      rows.push(toComparisonRow(offer));
     }
     if (rows.length > 0) {
       rows.sort((a, b) => a.price - b.price);
@@ -247,13 +319,48 @@ export function hydrateGeminiResponse(
         unitNote:
           raw.comparison.unitNote?.trim() ||
           (unitsPresent.length > 1
-            ? `Multiple units listed (${unitsPresent.join(', ')}). Only compare prices that share the exact same measurement unit.`
-            : `All offers above use the same unit (${unitsPresent[0]}), so prices are directly comparable.`),
+            ? `Multiple sizes/units listed (${unitsPresent.join(', ')}). Only compare prices that share the exact same unit and size.`
+            : `All offers above match the same specification (${unitsPresent[0]}), so prices are directly comparable.`),
       };
     }
   }
 
-  // 3. Hydrate editable shopping list (enforce strict budget cap + deterministic Naira math)
+  // 3. Hydrate multi-item comparison blocks (flagship multi-category retail queries)
+  let multiComparisons: AssistantMessage['multiComparisons'];
+  if (Array.isArray(raw.multiComparisons) && raw.multiComparisons.length > 0) {
+    const hydratedGroups: NonNullable<AssistantMessage['multiComparisons']> = [];
+    for (const group of raw.multiComparisons.slice(0, 6)) {
+      if (!group || !Array.isArray(group.offerIds)) continue;
+      const seen = new Set<string>();
+      const rows: AssistantComparisonRow[] = [];
+      for (const id of group.offerIds) {
+        if (typeof id !== 'string' || seen.has(id)) continue;
+        const offer = offerMap.get(id);
+        if (!offer) continue;
+        seen.add(id);
+        rows.push(toComparisonRow(offer));
+      }
+      if (rows.length > 0) {
+        rows.sort((a, b) => a.price - b.price);
+        const unitsPresent = Array.from(new Set(rows.map((r) => r.unit)));
+        hydratedGroups.push({
+          productQuery: group.productQuery?.trim() || rows[0].productName,
+          categoryLabel: group.categoryLabel?.trim() || 'Retail Comparison',
+          rows,
+          unitNote:
+            group.unitNote?.trim() ||
+            (unitsPresent.length > 1
+              ? `Multiple specs listed (${unitsPresent.join(', ')}). Compare identical sizes only.`
+              : `Direct store comparison for ${unitsPresent[0]}.`),
+        });
+      }
+    }
+    if (hydratedGroups.length > 0) {
+      multiComparisons = hydratedGroups;
+    }
+  }
+
+  // 4. Hydrate editable shopping list (enforce strict budget cap + deterministic Naira math)
   let shoppingList: AssistantMessage['shoppingList'];
   if (raw.shoppingList && Array.isArray(raw.shoppingList.items) && raw.shoppingList.items.length > 0) {
     const seen = new Set<string>();
@@ -323,18 +430,19 @@ export function hydrateGeminiResponse(
     sender: 'assistant',
     text:
       (typeof raw.replyText === 'string' && raw.replyText.trim()) ||
-      'Here is what I found in our current Calabar market records.',
+      'Here is what I found in our current Calabar business listings.',
     timestamp: now,
     products,
     comparisons,
+    multiComparisons,
     shoppingList,
     followUpSuggestions:
       followUps.length > 0
         ? followUps
         : [
-            'I want to spend less on this shopping list.',
-            'Compare rice prices in Marian and Watt markets.',
-            'Where can I get affordable fresh fish in Calabar?',
+            'Compare Nivea 400ml lotion prices in Marian and Calabar Municipal',
+            'I need Nivea body lotion, Indomie noodles, a household cleaning product and a bottle of wine. Show me businesses in Calabar where I can find them and compare their prices.',
+            'I have ₦25,000. Help me plan a Calabar shopping list.',
           ],
     source: 'gemini',
   };

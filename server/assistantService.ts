@@ -10,8 +10,8 @@ import type {
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
-const MAX_QUERY_LENGTH = 600;
-const MAX_CATALOG_ITEMS = 250;
+const MAX_QUERY_LENGTH = 800;
+const MAX_CATALOG_ITEMS = 350;
 const MAX_HISTORY_ITEMS = 20;
 
 export function getGeminiModel(): string {
@@ -27,7 +27,7 @@ export function getGeminiClient(): GoogleGenAI | null {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'marketmate-ai',
+        'User-Agent': 'aistudio-build',
       },
     },
   });
@@ -39,18 +39,18 @@ const ASSISTANT_RESPONSE_SCHEMA = {
     replyText: {
       type: Type.STRING,
       description:
-        'Concise, practical Calabar market response in 2-4 plain sentences referencing only real products, sellers, markets, and Naira prices from CALABAR_CATALOG.',
+        'Concise, practical Calabar retail discovery response in 2-5 plain sentences referencing only real products, businesses, locations, and Naira prices from CALABAR_CATALOG.',
     },
     recommendedOfferIds: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
       description:
-        'Up to 6 exact offerId strings from CALABAR_CATALOG when recommending specific products or sellers.',
+        'Up to 8 exact offerId strings from CALABAR_CATALOG when recommending specific products or Calabar businesses.',
     },
     comparison: {
       type: Type.OBJECT,
       description:
-        'Include only when the user asks to compare prices across sellers or Calabar markets.',
+        'Include when the user asks to compare prices of a single product across businesses or Calabar areas.',
       properties: {
         productQuery: {
           type: Type.STRING,
@@ -64,10 +64,28 @@ const ASSISTANT_RESPONSE_SCHEMA = {
         unitNote: {
           type: Type.STRING,
           description:
-            'Explicit note reminding shoppers whether measurement units match or differ across listed offers.',
+            'Explicit note reminding shoppers whether sizes, packaging, and units match or differ across listed offers.',
         },
       },
       required: ['productQuery', 'offerIds', 'unitNote'],
+    },
+    multiComparisons: {
+      type: Type.ARRAY,
+      description:
+        'Include when the user asks for 2 or more distinct items or categories (e.g., Nivea body lotion, Indomie noodles, a cleaning product, and wine). Provide one comparison block per matched product.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          productQuery: { type: Type.STRING },
+          categoryLabel: { type: Type.STRING },
+          offerIds: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          unitNote: { type: Type.STRING },
+        },
+        required: ['productQuery', 'categoryLabel', 'offerIds', 'unitNote'],
+      },
     },
     shoppingList: {
       type: Type.OBJECT,
@@ -76,7 +94,7 @@ const ASSISTANT_RESPONSE_SCHEMA = {
       properties: {
         title: {
           type: Type.STRING,
-          description: 'Short clear title such as Family Foodstuff Plan (₦25,000 Budget).',
+          description: 'Short clear title such as Family Shopping Plan (₦25,000 Budget).',
         },
         budget: {
           type: Type.NUMBER,
@@ -109,50 +127,82 @@ const ASSISTANT_RESPONSE_SCHEMA = {
     followUpSuggestions: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: '2 to 4 short clickable follow-up questions tailored to Calabar shopping.',
+      description: '2 to 4 short clickable follow-up questions tailored to Calabar retail discovery.',
     },
   },
   required: ['replyText'],
 };
 
+export const FAST_FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function callGeminiWithRetry(
   ai: GoogleGenAI,
-  model: string,
+  primaryModel: string,
   systemInstruction: string,
-  userPrompt: string,
-  maxAttempts = 2
-): Promise<string> {
+  userPrompt: string
+): Promise<{ text: string; modelUsed: string }> {
+  const modelsToTry =
+    primaryModel === FAST_FALLBACK_GEMINI_MODEL
+      ? [primaryModel]
+      : [primaryModel, FAST_FALLBACK_GEMINI_MODEL];
+
   let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let idx = 0; idx < modelsToTry.length; idx += 1) {
+    const candidateModel = modelsToTry[idx];
+    const isPrimaryWithFallback = idx === 0 && modelsToTry.length > 1;
     try {
-      const response = await ai.models.generateContent({
-        model,
+      const requestPromise = ai.models.generateContent({
+        model: candidateModel,
         contents: userPrompt,
         config: {
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: ASSISTANT_RESPONSE_SCHEMA,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
+          ...(candidateModel === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
         },
       });
+      const response = await withTimeout(
+        requestPromise,
+        isPrimaryWithFallback ? 8500 : 18000,
+        candidateModel
+      );
       const text = response.text?.trim();
       if (!text) {
         throw new Error('Gemini returned an empty response payload.');
       }
-      return text;
+      return { text, modelUsed: candidateModel };
     } catch (err: unknown) {
       lastError = err;
+      const rawMessage = err instanceof Error ? err.message : String(err ?? '');
       const status =
         typeof err === 'object' && err !== null && 'status' in err
           ? Number((err as { status?: unknown }).status)
           : 0;
-      const retryable = status === 429 || status === 500 || status === 503;
-      if (!retryable || attempt === maxAttempts) {
+      const isAuthFailure =
+        status === 403 ||
+        rawMessage.includes('API_KEY_INVALID') ||
+        rawMessage.includes('PERMISSION_DENIED');
+      if (isAuthFailure) {
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
     }
   }
   throw lastError;
@@ -169,12 +219,19 @@ export function classifyGeminiError(err: unknown): {
       ? Number((err as { status?: unknown }).status)
       : 0;
 
-  if (status === 400 || rawMessage.includes('API_KEY_INVALID')) {
+  if (rawMessage.includes('API_KEY_INVALID')) {
     return {
       statusCode: 400,
       code: 'API_KEY_INVALID',
       message:
         'The configured Gemini API key was rejected. Verify GEMINI_API_KEY in your server environment variables.',
+    };
+  }
+  if (status === 400) {
+    return {
+      statusCode: 400,
+      code: 'INVALID_ARGUMENT',
+      message: 'The AI request parameters were rejected. Please simplify your query and try again.',
     };
   }
   if (status === 403 || rawMessage.includes('PERMISSION_DENIED')) {
@@ -288,7 +345,12 @@ export async function processAssistantRequest(rawBody: unknown): Promise<Service
       lastBudget: typeof parsedBody?.lastBudget === 'number' ? parsedBody.lastBudget : undefined,
     });
 
-    const rawText = await callGeminiWithRetry(ai, model, systemInstruction, userPrompt);
+    const { text: rawText, modelUsed } = await callGeminiWithRetry(
+      ai,
+      model,
+      systemInstruction,
+      userPrompt
+    );
     const cleanedJson = rawText
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
@@ -300,7 +362,7 @@ export async function processAssistantRequest(rawBody: unknown): Promise<Service
       statusCode: 200,
       body: {
         message: hydrated,
-        model,
+        model: modelUsed,
       },
     };
   } catch (err) {

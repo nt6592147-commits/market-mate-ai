@@ -16,11 +16,18 @@ import {
   SELLERS,
 } from '../data/seedData';
 import {
+  INITIAL_ENQUIRIES,
+  INITIAL_SEARCH_TRENDS,
+} from '../data/retailCatalogData';
+import {
   AppNotification,
   AvailabilityStatus,
+  BusinessType,
+  CalabarZone,
   CartItem,
   Category,
   CustomerAddress,
+  CustomerEnquiry,
   CustomerProfile,
   FlaggedReport,
   Market,
@@ -37,11 +44,15 @@ import {
   ProductOffer,
   QuoteRequest,
   QuoteRequestStatus,
+  RegisteredUserAccount,
+  RegulatoryType,
   Review,
+  SearchTrendRecord,
   Seller,
   SellerAlert,
   SellerVerificationStatus,
   ShoppingList,
+  SubscriptionTier,
   ToastMessage,
 } from '../types';
 import { createOrderStatusAlert, createQuoteRequestAlert } from '../utils/voiceAndAlerts';
@@ -52,8 +63,31 @@ import {
   OfflineCacheMeta,
   saveOfflineCacheToIDB,
 } from '../utils/offlineCache';
+import {
+  CALABAR_ZONE_COORDS,
+  CsvImportRow,
+  validateRegulatoryCompliance,
+} from '../utils/geoAndRetail';
+import { ASSETS } from '../data/assets';
 
-const STORAGE_KEY = 'marketmate_ai_calabar_state_v1';
+const STORAGE_KEY = 'marketmate_ai_calabar_retail_v2';
+
+async function hashPasswordWithSalt(password: string, salt: string): Promise<string> {
+  const input = `${salt}:${password}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const encoded = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
 
 interface PersistedState {
   markets: Market[];
@@ -76,6 +110,12 @@ interface PersistedState {
   quoteRequests: QuoteRequest[];
   sellerAlerts: SellerAlert[];
   sellerAutoAlertsEnabled: boolean;
+  registeredUsers: RegisteredUserAccount[];
+  currentUserId: string | null;
+  recentlyViewedProductIds: string[];
+  recentSearches: string[];
+  searchTrends: SearchTrendRecord[];
+  customerEnquiries: CustomerEnquiry[];
 }
 
 function getInitialPersistedState(): PersistedState {
@@ -92,14 +132,30 @@ function getInitialPersistedState(): PersistedState {
     reviews: INITIAL_REVIEWS,
     notifications: INITIAL_NOTIFICATIONS,
     customerProfile: INITIAL_CUSTOMER_PROFILE,
-    savedProductIds: ['prod-rice-local', 'prod-fresh-catfish', 'prod-palm-oil'],
-    savedSellerIds: ['sel-ekanem', 'sel-creek'],
+    savedProductIds: ['prod-nivea-lotion-400ml', 'prod-indomie-chicken', 'prod-rice-local'],
+    savedSellerIds: ['sel-marian-supermarket', 'sel-glow-cosmetics', 'sel-marina-cellars'],
     flaggedReports: INITIAL_FLAGGED_REPORTS,
     announcements: INITIAL_ANNOUNCEMENTS,
-    activeSellerId: 'sel-ekanem',
+    activeSellerId: 'sel-marian-supermarket',
     quoteRequests: INITIAL_QUOTE_REQUESTS,
     sellerAlerts: [],
     sellerAutoAlertsEnabled: true,
+    registeredUsers: [],
+    currentUserId: null,
+    recentlyViewedProductIds: [
+      'prod-nivea-lotion-400ml',
+      'prod-indomie-chicken',
+      'prod-morning-fresh-500ml',
+      'prod-carlo-rossi-red',
+    ],
+    recentSearches: [
+      'Nivea body lotion 400ml',
+      'Indomie noodles carton',
+      'Carlo Rossi red wine',
+      'Morning Fresh 500ml',
+    ],
+    searchTrends: INITIAL_SEARCH_TRENDS,
+    customerEnquiries: INITIAL_ENQUIRIES,
   };
 }
 
@@ -173,6 +229,9 @@ interface AppContextValue extends PersistedState {
   // Seller CRUD
   addSellerProduct: (payload: {
     name: string;
+    brand?: string;
+    size?: string;
+    packaging?: string;
     categoryId: string;
     description: string;
     price: number;
@@ -181,13 +240,69 @@ interface AppContextValue extends PersistedState {
     availability: AvailabilityStatus;
     marketId: string;
     image: string;
-  }) => void;
+    regulatoryType?: RegulatoryType;
+    requiresPrescription?: boolean;
+    sponsored?: boolean;
+  }) => boolean;
+  bulkImportSellerProducts: (rows: CsvImportRow[], marketId: string) => number;
+  bulkUpdateSellerOffers: (
+    updates: Array<{
+      offerId: string;
+      price?: number;
+      stockQuantity?: number;
+      availability?: AvailabilityStatus;
+      sponsored?: boolean;
+    }>
+  ) => void;
   updateSellerOffer: (
     offerId: string,
-    updates: Partial<Pick<ProductOffer, 'price' | 'unit' | 'stockQuantity' | 'availability' | 'active' | 'marketId'>>
+    updates: Partial<
+      Pick<ProductOffer, 'price' | 'unit' | 'stockQuantity' | 'availability' | 'active' | 'marketId' | 'sponsored'>
+    >
   ) => void;
   deleteSellerOffer: (offerId: string) => void;
   updateSellerProfile: (sellerId: string, updates: Partial<Seller>) => void;
+  updateSellerSubscription: (sellerId: string, tier: SubscriptionTier) => void;
+  updateSellerCompliance: (
+    sellerId: string,
+    updates: { pharmacyVerified?: boolean; alcoholLicensed?: boolean; featuredBusiness?: boolean }
+  ) => void;
+  mergeDuplicateProduct: (duplicateProductId: string, canonicalProductId: string) => void;
+
+  // Discovery, Auth & Enquiries
+  currentUser: RegisteredUserAccount | null;
+  registerCustomerAccount: (payload: {
+    fullName: string;
+    email: string;
+    phone: string;
+    calabarZone: CalabarZone;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  registerBusinessAccount: (payload: {
+    businessName: string;
+    ownerName: string;
+    businessType: BusinessType;
+    zone: CalabarZone;
+    address: string;
+    phone: string;
+    email: string;
+    businessHours: string;
+    primaryCategoryId: string;
+    subscriptionTier: SubscriptionTier;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  loginAccount: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logoutAccount: () => void;
+  recordProductView: (productId: string) => void;
+  recordSearchQuery: (query: string, matchedCount?: number) => void;
+  submitCustomerEnquiry: (payload: {
+    sellerId: string;
+    productId?: string;
+    productName: string;
+    message: string;
+    channel?: CustomerEnquiry['channel'];
+  }) => void;
+  replyCustomerEnquiry: (enquiryId: string, reply: string) => void;
 
   // Admin CRUD
   updateSellerVerification: (sellerId: string, status: SellerVerificationStatus) => void;
@@ -280,7 +395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [nav, setNav] = useState<NavigationState>({ role: 'customer', page: 'home' });
-  const [selectedLocation, setSelectedLocation] = useState<string>('Calabar — Marian / State Housing');
+  const [selectedLocation, setSelectedLocation] = useState<string>('Marian');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -395,15 +510,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         role === 'customer' ? 'home' : role === 'seller' ? 'seller-overview' : 'admin-overview';
       setNav({ role, page: defaultPage });
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      const activeBiz = state.sellers.find((s) => s.id === state.activeSellerId);
       const label =
         role === 'customer'
           ? 'Customer Portal'
           : role === 'seller'
-            ? 'Seller Portal (Ekanem Foodstuff Depot)'
+            ? `Business Owner Portal (${activeBiz?.businessName ?? 'Calabar Business'})`
             : 'Administration Portal';
-      addToast(`Switched to ${label}`, 'Demo account session active.', 'info');
+      addToast(`Switched to ${label}`, 'Active workspace ready.', 'info');
     },
-    [addToast]
+    [addToast, state.sellers, state.activeSellerId]
   );
 
   const setActiveSellerId = useCallback((sellerId: string) => {
@@ -838,6 +954,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addSellerProduct = useCallback(
     (payload: {
       name: string;
+      brand?: string;
+      size?: string;
+      packaging?: string;
       categoryId: string;
       description: string;
       price: number;
@@ -846,22 +965,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       availability: AvailabilityStatus;
       marketId: string;
       image: string;
-    }) => {
+      regulatoryType?: RegulatoryType;
+      requiresPrescription?: boolean;
+      sponsored?: boolean;
+    }): boolean => {
+      const seller = state.sellers.find((s) => s.id === state.activeSellerId);
+      const inferredRegType: RegulatoryType =
+        payload.regulatoryType ??
+        (payload.categoryId === 'cat-pharmacy'
+          ? 'otc_pharmacy'
+          : payload.categoryId === 'cat-wine-beverages' && /wine|vodka|gin|whisky|beer|rum|spirit/i.test(payload.name)
+            ? 'licensed_alcohol'
+            : 'standard');
+
+      const compliance = validateRegulatoryCompliance(
+        { regulatoryType: inferredRegType, requiresPrescription: payload.requiresPrescription },
+        seller
+      );
+      if (!compliance.allowed) {
+        addToast('Compliance check blocked listing', compliance.blockReason, 'warning');
+        return false;
+      }
+
       const now = new Date().toISOString();
       const prodId = `prod-${Date.now()}`;
       const offerId = `off-${Date.now()}`;
       const newProduct: Product = {
         id: prodId,
         name: payload.name.trim(),
+        brand: payload.brand?.trim() || undefined,
+        size: payload.size?.trim() || undefined,
+        packaging: payload.packaging?.trim() || undefined,
         slug: payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
         categoryId: payload.categoryId,
         description: payload.description.trim(),
         image: payload.image,
-        tags: payload.name.toLowerCase().split(/\s+/),
+        tags: [
+          ...payload.name.toLowerCase().split(/\s+/),
+          ...(payload.brand ? [payload.brand.toLowerCase()] : []),
+          ...(payload.size ? [payload.size.toLowerCase()] : []),
+        ],
         defaultUnit: payload.unit,
+        regulatoryType: inferredRegType,
+        requiresPrescription: false,
         priceHistory: [
-          { date: 'Nov', price: Math.round(payload.price * 1.04) },
-          { date: 'Dec W1', price: payload.price },
+          { date: 'Last month', price: Math.round(payload.price * 1.03) },
+          { date: 'Last week', price: payload.price },
           { date: 'Today', price: payload.price },
         ],
         isDemo: true,
@@ -873,6 +1022,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         marketId: payload.marketId,
         price: payload.price,
         unit: payload.unit,
+        sizeLabel: payload.size?.trim() || undefined,
+        packagingLabel: payload.packaging?.trim() || undefined,
         availability: payload.availability,
         stockQuantity: payload.stockQuantity,
         lastUpdated: now,
@@ -880,21 +1031,150 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         active: true,
         isDemo: true,
         views: 1,
+        sponsored: Boolean(payload.sponsored),
       };
       setState((prev) => ({
         ...prev,
         products: [newProduct, ...prev.products],
         offers: [newOffer, ...prev.offers],
       }));
-      addToast('Product published', `"${payload.name}" is now visible across Customer Explore & Price Comparison.`, 'success');
+      addToast(
+        'Product published',
+        `"${payload.name}" is now live across Customer Discovery & Price Comparison.`,
+        'success'
+      );
+      return true;
     },
-    [state.activeSellerId, addToast]
+    [state.activeSellerId, state.sellers, addToast]
+  );
+
+  const bulkImportSellerProducts = useCallback(
+    (rows: CsvImportRow[], marketId: string): number => {
+      if (rows.length === 0) return 0;
+      const seller = state.sellers.find((s) => s.id === state.activeSellerId);
+      const now = new Date().toISOString();
+      const newProducts: Product[] = [];
+      const newOffers: ProductOffer[] = [];
+      let skippedCompliance = 0;
+
+      rows.forEach((row, idx) => {
+        const regType: RegulatoryType =
+          row.categoryId === 'cat-pharmacy'
+            ? 'otc_pharmacy'
+            : row.categoryId === 'cat-wine-beverages' && /wine|gin|vodka|whisky|beer|rum/i.test(row.name)
+              ? 'licensed_alcohol'
+              : 'standard';
+        const check = validateRegulatoryCompliance({ regulatoryType: regType }, seller);
+        if (!check.allowed) {
+          skippedCompliance += 1;
+          return;
+        }
+        const stamp = `${Date.now()}-${idx}`;
+        const prodId = `prod-csv-${stamp}`;
+        newProducts.push({
+          id: prodId,
+          name: row.name,
+          brand: row.brand || undefined,
+          size: row.size || undefined,
+          packaging: row.packaging || undefined,
+          slug: `${row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+          categoryId: row.categoryId,
+          description: row.description,
+          image:
+            row.categoryId === 'cat-skincare' || row.categoryId === 'cat-cosmetics'
+              ? ASSETS.skincareLotion
+              : row.categoryId === 'cat-wine-beverages'
+                ? ASSETS.wineBeverages
+                : row.categoryId === 'cat-cleaning' || row.categoryId === 'cat-pharmacy'
+                  ? ASSETS.cleaningPharmacy
+                  : ASSETS.supermarketNoodles,
+          tags: [row.name.toLowerCase(), row.brand.toLowerCase(), row.size.toLowerCase()].filter(Boolean),
+          defaultUnit: row.unit,
+          regulatoryType: regType,
+          priceHistory: [{ date: 'Today', price: row.price }],
+          isDemo: true,
+        });
+        newOffers.push({
+          id: `off-csv-${stamp}`,
+          productId: prodId,
+          sellerId: state.activeSellerId,
+          marketId,
+          price: row.price,
+          unit: row.unit,
+          sizeLabel: row.size || undefined,
+          packagingLabel: row.packaging || undefined,
+          availability: row.availability,
+          stockQuantity: row.stockQuantity,
+          lastUpdated: now,
+          freshness: 'Vendor confirmed',
+          active: true,
+          isDemo: true,
+          views: 1,
+        });
+      });
+
+      if (newProducts.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          products: [...newProducts, ...prev.products],
+          offers: [...newOffers, ...prev.offers],
+        }));
+      }
+
+      addToast(
+        `Imported ${newProducts.length} product${newProducts.length === 1 ? '' : 's'}`,
+        skippedCompliance > 0
+          ? `${skippedCompliance} row(s) skipped due to Pharmacy/Alcohol licensing compliance.`
+          : 'All imported products are now live in Calabar retail discovery.',
+        newProducts.length > 0 ? 'success' : 'warning'
+      );
+      return newProducts.length;
+    },
+    [state.activeSellerId, state.sellers, addToast]
+  );
+
+  const bulkUpdateSellerOffers = useCallback(
+    (
+      updates: Array<{
+        offerId: string;
+        price?: number;
+        stockQuantity?: number;
+        availability?: AvailabilityStatus;
+        sponsored?: boolean;
+      }>
+    ) => {
+      if (updates.length === 0) return;
+      const now = new Date().toISOString();
+      const map = new Map(updates.map((u) => [u.offerId, u]));
+      setState((prev) => ({
+        ...prev,
+        offers: prev.offers.map((offer) => {
+          const patch = map.get(offer.id);
+          if (!patch) return offer;
+          return {
+            ...offer,
+            previousPrice:
+              patch.price !== undefined && patch.price !== offer.price ? offer.price : offer.previousPrice,
+            price: patch.price !== undefined ? patch.price : offer.price,
+            stockQuantity: patch.stockQuantity !== undefined ? patch.stockQuantity : offer.stockQuantity,
+            availability: patch.availability !== undefined ? patch.availability : offer.availability,
+            sponsored: patch.sponsored !== undefined ? patch.sponsored : offer.sponsored,
+            lastUpdated: now,
+            freshness: 'Vendor confirmed',
+          };
+        }),
+      }));
+      addToast('Bulk catalogue update saved', `Updated ${updates.length} store listings.`, 'success');
+    },
+    [addToast]
   );
 
   const updateSellerOffer = useCallback(
     (
       offerId: string,
-      updates: Partial<Pick<ProductOffer, 'price' | 'unit' | 'stockQuantity' | 'availability' | 'active' | 'marketId'>>
+      updates: Partial<
+        Pick<ProductOffer, 'price' | 'unit' | 'stockQuantity' | 'availability' | 'active' | 'marketId' | 'sponsored'>
+      >
     ) => {
       const now = new Date().toISOString();
       setState((prev) => {
@@ -1442,6 +1722,310 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [addToast]);
 
+  const updateSellerSubscription = useCallback(
+    (sellerId: string, tier: SubscriptionTier) => {
+      setState((prev) => ({
+        ...prev,
+        sellers: prev.sellers.map((s) => (s.id === sellerId ? { ...s, subscriptionTier: tier } : s)),
+      }));
+      addToast('Subscription plan updated', `Business plan set to ${tier}.`, 'success');
+    },
+    [addToast]
+  );
+
+  const updateSellerCompliance = useCallback(
+    (
+      sellerId: string,
+      updates: { pharmacyVerified?: boolean; alcoholLicensed?: boolean; featuredBusiness?: boolean }
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        sellers: prev.sellers.map((s) => (s.id === sellerId ? { ...s, ...updates } : s)),
+      }));
+      addToast('Business compliance updated', undefined, 'success');
+    },
+    [addToast]
+  );
+
+  const mergeDuplicateProduct = useCallback(
+    (duplicateProductId: string, canonicalProductId: string) => {
+      if (duplicateProductId === canonicalProductId) return;
+      setState((prev) => ({
+        ...prev,
+        offers: prev.offers.map((o) =>
+          o.productId === duplicateProductId ? { ...o, productId: canonicalProductId } : o
+        ),
+        products: prev.products.filter((p) => p.id !== duplicateProductId),
+      }));
+      addToast(
+        'Duplicate listing merged',
+        'All seller offers were consolidated under the canonical product record.',
+        'success'
+      );
+    },
+    [addToast]
+  );
+
+  const registerCustomerAccount = useCallback(
+    async (payload: {
+      fullName: string;
+      email: string;
+      phone: string;
+      calabarZone: CalabarZone;
+      password: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const normalizedEmail = payload.email.trim().toLowerCase();
+      if (state.registeredUsers.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+        return { ok: false, error: 'An account with this email already exists.' };
+      }
+      const salt = Math.random().toString(36).slice(2, 10);
+      const passwordHash = await hashPasswordWithSalt(payload.password, salt);
+      const account: RegisteredUserAccount = {
+        id: `usr-${Date.now()}`,
+        role: 'customer',
+        fullName: payload.fullName.trim(),
+        email: normalizedEmail,
+        phone: payload.phone.trim(),
+        passwordHash,
+        salt,
+        calabarZone: payload.calabarZone,
+        createdAt: new Date().toISOString(),
+      };
+      const initials = payload.fullName
+        .trim()
+        .split(/\s+/)
+        .map((p) => p[0])
+        .join('')
+        .toUpperCase()
+        .slice(0, 2);
+
+      setState((prev) => ({
+        ...prev,
+        registeredUsers: [account, ...prev.registeredUsers],
+        currentUserId: account.id,
+        customerProfile: {
+          ...prev.customerProfile,
+          name: account.fullName,
+          email: account.email,
+          phone: account.phone,
+          defaultArea: account.calabarZone,
+          avatarInitials: initials || 'CU',
+        },
+      }));
+      setSelectedLocation(payload.calabarZone);
+      addToast('Welcome to MARKETMATE AI', `Signed in as ${account.fullName}.`, 'success');
+      return { ok: true };
+    },
+    [state.registeredUsers, addToast]
+  );
+
+  const registerBusinessAccount = useCallback(
+    async (payload: {
+      businessName: string;
+      ownerName: string;
+      businessType: BusinessType;
+      zone: CalabarZone;
+      address: string;
+      phone: string;
+      email: string;
+      businessHours: string;
+      primaryCategoryId: string;
+      subscriptionTier: SubscriptionTier;
+      password: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const normalizedEmail = payload.email.trim().toLowerCase();
+      if (state.registeredUsers.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+        return { ok: false, error: 'An account with this business email already exists.' };
+      }
+      const salt = Math.random().toString(36).slice(2, 10);
+      const passwordHash = await hashPasswordWithSalt(payload.password, salt);
+      const sellerId = `sel-${Date.now()}`;
+      const marketMatch =
+        state.markets.find((m) => m.zone === payload.zone) ?? state.markets[0];
+      const baseCoords = CALABAR_ZONE_COORDS[payload.zone] ?? { lat: 4.9757, lng: 8.3417 };
+      const initials = payload.businessName
+        .trim()
+        .split(/\s+/)
+        .map((p) => p[0])
+        .join('')
+        .toUpperCase()
+        .slice(0, 2);
+
+      const newSeller: Seller = {
+        id: sellerId,
+        businessName: payload.businessName.trim(),
+        ownerName: payload.ownerName.trim(),
+        marketId: marketMatch.id,
+        stallNumber: payload.address.trim(),
+        address: payload.address.trim(),
+        description: `${payload.businessType} located in ${payload.zone}, Calabar.`,
+        categories: [payload.primaryCategoryId],
+        rating: 5.0,
+        reviewCount: 0,
+        verificationStatus: 'Pending Review',
+        phone: payload.phone.trim(),
+        whatsapp: payload.phone.trim(),
+        email: normalizedEmail,
+        businessHours: payload.businessHours.trim(),
+        joinedDate: new Date().toISOString().slice(0, 10),
+        avatarInitials: initials || 'BZ',
+        avatarColor: '#0F3D2E',
+        isDemo: true,
+        responseTime: 'Usually replies in 15 mins',
+        businessType: payload.businessType,
+        zone: payload.zone,
+        coordinates: baseCoords,
+        subscriptionTier: payload.subscriptionTier,
+        pharmacyVerified: false,
+        alcoholLicensed: false,
+      };
+
+      const account: RegisteredUserAccount = {
+        id: `usr-${Date.now() + 1}`,
+        role: 'seller',
+        fullName: payload.ownerName.trim(),
+        email: normalizedEmail,
+        phone: payload.phone.trim(),
+        passwordHash,
+        salt,
+        calabarZone: payload.zone,
+        sellerId,
+        createdAt: new Date().toISOString(),
+      };
+
+      setState((prev) => ({
+        ...prev,
+        sellers: [newSeller, ...prev.sellers],
+        registeredUsers: [account, ...prev.registeredUsers],
+        currentUserId: account.id,
+        activeSellerId: sellerId,
+      }));
+      setNav({ role: 'seller', page: 'seller-dashboard' });
+      addToast(
+        'Business registered',
+        `${newSeller.businessName} created and queued for Admin verification.`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [state.registeredUsers, state.markets, addToast]
+  );
+
+  const loginAccount = useCallback(
+    async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      const normalized = email.trim().toLowerCase();
+      const user = state.registeredUsers.find((u) => u.email.toLowerCase() === normalized);
+      if (!user) {
+        return { ok: false, error: 'No registered account found for that email. Register above first.' };
+      }
+      const computed = await hashPasswordWithSalt(password, user.salt);
+      if (computed !== user.passwordHash) {
+        return { ok: false, error: 'Incorrect password.' };
+      }
+      setState((prev) => ({
+        ...prev,
+        currentUserId: user.id,
+        activeSellerId: user.sellerId || prev.activeSellerId,
+      }));
+      if (user.role === 'seller') {
+        setNav({ role: 'seller', page: 'seller-dashboard' });
+      }
+      addToast('Signed in', `Welcome back, ${user.fullName}.`, 'success');
+      return { ok: true };
+    },
+    [state.registeredUsers, addToast]
+  );
+
+  const logoutAccount = useCallback(() => {
+    setState((prev) => ({ ...prev, currentUserId: null }));
+    addToast('Signed out', 'Continuing in demo browsing mode.', 'info');
+  }, [addToast]);
+
+  const recordProductView = useCallback((productId: string) => {
+    setState((prev) => ({
+      ...prev,
+      recentlyViewedProductIds: [
+        productId,
+        ...prev.recentlyViewedProductIds.filter((id) => id !== productId),
+      ].slice(0, 8),
+      offers: prev.offers.map((o) =>
+        o.productId === productId ? { ...o, views: o.views + 1 } : o
+      ),
+    }));
+  }, []);
+
+  const recordSearchQuery = useCallback((query: string, matchedCount = 1) => {
+    const cleaned = query.trim();
+    if (cleaned.length < 2) return;
+    const now = new Date().toISOString();
+    setState((prev) => {
+      const lower = cleaned.toLowerCase();
+      const existingTrend = prev.searchTrends.find((t) => t.query.toLowerCase() === lower);
+      const nextTrends = existingTrend
+        ? prev.searchTrends.map((t) =>
+            t.query.toLowerCase() === lower
+              ? { ...t, count: t.count + 1, lastSearchedAt: now, matchedProductsCount: matchedCount }
+              : t
+          )
+        : [{ query: cleaned, count: 1, lastSearchedAt: now, matchedProductsCount: matchedCount }, ...prev.searchTrends];
+      return {
+        ...prev,
+        recentSearches: [
+          cleaned,
+          ...prev.recentSearches.filter((q) => q.toLowerCase() !== lower),
+        ].slice(0, 8),
+        searchTrends: nextTrends.sort((a, b) => b.count - a.count).slice(0, 20),
+      };
+    });
+  }, []);
+
+  const submitCustomerEnquiry = useCallback(
+    (payload: {
+      sellerId: string;
+      productId?: string;
+      productName: string;
+      message: string;
+      channel?: CustomerEnquiry['channel'];
+    }) => {
+      const seller = state.sellers.find((s) => s.id === payload.sellerId);
+      if (!seller) return;
+      const enquiry: CustomerEnquiry = {
+        id: `enq-${Date.now()}`,
+        sellerId: seller.id,
+        sellerName: seller.businessName,
+        productId: payload.productId,
+        productName: payload.productName,
+        customerName: state.customerProfile.name,
+        customerPhone: state.customerProfile.phone,
+        message: payload.message.trim(),
+        channel: payload.channel || 'In-app Enquiry',
+        status: 'New',
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        customerEnquiries: [enquiry, ...prev.customerEnquiries],
+      }));
+      addToast('Enquiry sent', `${seller.businessName} received your message.`, 'success');
+    },
+    [state.sellers, state.customerProfile, addToast]
+  );
+
+  const replyCustomerEnquiry = useCallback(
+    (enquiryId: string, reply: string) => {
+      setState((prev) => ({
+        ...prev,
+        customerEnquiries: prev.customerEnquiries.map((e) =>
+          e.id === enquiryId ? { ...e, status: 'Replied', sellerReply: reply.trim() } : e
+        ),
+      }));
+      addToast('Reply sent to customer', undefined, 'success');
+    },
+    [addToast]
+  );
+
+  const currentUser = state.registeredUsers.find((u) => u.id === state.currentUserId) ?? null;
+
   return (
     <AppContext.Provider
       value={{
@@ -1470,9 +2054,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteShoppingList,
         addShoppingListToCart,
         addSellerProduct,
+        bulkImportSellerProducts,
+        bulkUpdateSellerOffers,
         updateSellerOffer,
         deleteSellerOffer,
         updateSellerProfile,
+        updateSellerSubscription,
+        updateSellerCompliance,
+        mergeDuplicateProduct,
+        currentUser,
+        registerCustomerAccount,
+        registerBusinessAccount,
+        loginAccount,
+        logoutAccount,
+        recordProductView,
+        recordSearchQuery,
+        submitCustomerEnquiry,
+        replyCustomerEnquiry,
         updateSellerVerification,
         addCategory,
         toggleMarketActive,

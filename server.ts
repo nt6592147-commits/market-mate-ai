@@ -7,13 +7,17 @@ import {
   getAssistantHealthResult,
   processAssistantRequest,
 } from './server/assistantService.ts';
+import {
+  processVisionExtractProduct,
+  processVisionIdentifyProduct,
+} from './server/visionService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function createAppServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/assistant/health', (_req, res) => {
     const result = getAssistantHealthResult();
@@ -23,6 +27,18 @@ async function createAppServer() {
 
   app.post('/api/assistant', async (req, res) => {
     const result = await processAssistantRequest(req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.statusCode).json(result.body);
+  });
+
+  app.post('/api/vision/extract-product', async (req, res) => {
+    const result = await processVisionExtractProduct(req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.statusCode).json(result.body);
+  });
+
+  app.post('/api/vision/identify-product', async (req, res) => {
+    const result = await processVisionIdentifyProduct(req.body);
     res.setHeader('Cache-Control', 'no-store');
     res.status(result.statusCode).json(result.body);
   });

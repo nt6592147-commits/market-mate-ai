@@ -42,12 +42,25 @@ import {
   validateSimulatedCard,
 } from './paymentSimulator';
 import { INITIAL_QUOTE_REQUESTS, INITIAL_SHOPPING_LISTS } from '../data/seedData';
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildTelUrl,
+  buildWhatsAppUrl,
+  CALABAR_ZONE_COORDS,
+  calculateDistanceKm,
+  detectDuplicateProducts,
+  parseCsvProductImport,
+  resolveCalabarZone,
+  SUBSCRIPTION_PLANS,
+  validateRegulatoryCompliance,
+} from './geoAndRetail';
 
-test('seed dataset meets minimum demo data scale requirements', () => {
-  assert.ok(PRODUCTS.length >= 30, `Expected >= 30 products, got ${PRODUCTS.length}`);
-  assert.ok(SELLERS.length >= 12, `Expected >= 12 sellers, got ${SELLERS.length}`);
-  assert.equal(MARKETS.length, 4);
-  assert.ok(CATEGORIES.length >= 10, `Expected >= 10 categories, got ${CATEGORIES.length}`);
+test('seed dataset meets multi-category Calabar retail platform scale requirements', () => {
+  assert.ok(PRODUCTS.length >= 50, `Expected >= 50 products, got ${PRODUCTS.length}`);
+  assert.ok(SELLERS.length >= 20, `Expected >= 20 businesses, got ${SELLERS.length}`);
+  assert.ok(MARKETS.length >= 6, `Expected >= 6 Calabar hubs, got ${MARKETS.length}`);
+  assert.equal(CATEGORIES.length, 12, `Expected 12 retail categories, got ${CATEGORIES.length}`);
+  assert.ok(PRODUCT_OFFERS.length >= 100, `Expected >= 100 offers, got ${PRODUCT_OFFERS.length}`);
   assert.ok(INITIAL_ORDERS.length >= 8, `Expected >= 8 orders, got ${INITIAL_ORDERS.length}`);
   assert.ok(INITIAL_REVIEWS.length >= 10, `Expected >= 10 reviews, got ${INITIAL_REVIEWS.length}`);
   assert.ok(INITIAL_PRICE_REPORTS.length >= 10, `Expected >= 10 price reports, got ${INITIAL_PRICE_REPORTS.length}`);
@@ -161,7 +174,7 @@ test('MarketMate AI compares Marian and Watt rice prices and refuses unavailable
     markets: MARKETS,
   });
   assert.equal(unknownRes.products, undefined);
-  assert.match(unknownRes.text, /never guess or invent prices/i);
+  assert.match(unknownRes.text, /never (?:guess or )?invent prices/i);
 });
 
 test('voice transcript normalization converts spoken Naira budgets for MarketMate AI', () => {
@@ -236,7 +249,7 @@ test('Gemini grounding filters invalid offerIds and strictly enforces Naira budg
     catalog,
     markets: MARKETS.map((m) => ({ id: m.id, name: m.name, area: m.area, peakHours: m.peakHours })),
   });
-  assert.match(promptCtx.systemInstruction, /UNIT-SAFE COMPARISONS/i);
+  assert.match(promptCtx.systemInstruction, /SPEC-SAFE COMPARISONS/i);
   assert.match(promptCtx.userPrompt, /CALABAR_CATALOG/);
 
   const validRice = catalog.find((c) => c.productId === 'prod-rice-local' && c.unit === 'mudu')!;
@@ -423,6 +436,175 @@ test('Vercel serverless API handlers enforce HTTP methods, health response, and 
   assert.equal(emptyCatalogRes.getSnapshot().statusCode, 400);
   assert.equal((emptyCatalogRes.getSnapshot().body as { code?: string }).code, 'EMPTY_CATALOG');
 });
+
+test('geo utilities calculate Calabar distances and generate safe Maps, WhatsApp, and tel links', () => {
+  const marian = CALABAR_ZONE_COORDS.Marian;
+  const eightMiles = CALABAR_ZONE_COORDS['8 Miles'];
+  const distKm = calculateDistanceKm(marian, eightMiles);
+  assert.ok(distKm > 4 && distKm < 15, `Expected realistic Marian-to-8 Miles distance, got ${distKm}`);
+  assert.equal(calculateDistanceKm(marian, marian), 0);
+
+  assert.equal(resolveCalabarZone('Ndidem Usang Iso Road, Marian'), 'Marian');
+  assert.equal(resolveCalabarZone('Watt Market Ring Road'), 'Watt Market');
+  assert.equal(resolveCalabarZone('8 Miles Junction'), '8 Miles');
+
+  const mapsUrl = buildGoogleMapsDirectionsUrl(marian, 'Marian Plaza Supermarket');
+  assert.match(mapsUrl, /^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=/);
+  const waUrl = buildWhatsAppUrl('+234 803 111 2222', 'Hello store');
+  assert.match(waUrl, /^https:\/\/wa\.me\/2348031112222\?text=/);
+  const telUrl = buildTelUrl('+234 803 111 2222');
+  assert.equal(telUrl, 'tel:+2348031112222');
+  assert.equal(Object.keys(SUBSCRIPTION_PLANS).length, 4);
+});
+
+test('spec-safe comparison keeps 400ml and 250ml Nivea body lotion strictly separate', () => {
+  const nivea = PRODUCTS.find((p) => p.id === 'prod-nivea-lotion-400ml')!;
+  assert.ok(nivea, 'Expected Nivea body lotion in multi-category Calabar catalogue');
+  const comp = buildProductComparison(nivea, PRODUCT_OFFERS, SELLERS, MARKETS);
+  assert.equal(comp.hasMixedUnits, true);
+  assert.ok(comp.unitGroups.length >= 2, 'Expected separate spec groups for 400ml and 250ml');
+  const group400 = comp.unitGroups.find((g) => g.unit === '400ml bottle');
+  const group250 = comp.unitGroups.find((g) => g.unit === '250ml bottle');
+  assert.ok(group400 && group400.comparableCount >= 3, 'Expected >= 3 comparable 400ml offers');
+  assert.ok(group250 && group250.comparableCount >= 1, 'Expected separate 250ml offer group');
+});
+
+test('regulatory guardrails enforce prescription ban, OTC pharmacy verification, and 18+ alcohol licensing', () => {
+  const supermarket = SELLERS.find((s) => s.id === 'sel-marian-supermarket')!;
+  const pharmacy = SELLERS.find((s) => s.id === 'sel-care-pharmacy')!;
+  const cosmetics = SELLERS.find((s) => s.id === 'sel-glow-cosmetics')!;
+  const wineCellar = SELLERS.find((s) => s.id === 'sel-marina-cellars')!;
+
+  const rxCheck = validateRegulatoryCompliance(
+    { regulatoryType: 'otc_pharmacy', requiresPrescription: true },
+    pharmacy
+  );
+  assert.equal(rxCheck.allowed, false);
+
+  const nonPharmOtc = validateRegulatoryCompliance({ regulatoryType: 'otc_pharmacy' }, cosmetics);
+  assert.equal(nonPharmOtc.allowed, false);
+
+  const verifiedPharmOtc = validateRegulatoryCompliance(
+    { regulatoryType: 'otc_pharmacy' },
+    pharmacy
+  );
+  assert.equal(verifiedPharmOtc.allowed, true);
+
+  const unlicensedAlcohol = validateRegulatoryCompliance(
+    { regulatoryType: 'licensed_alcohol' },
+    cosmetics
+  );
+  assert.equal(unlicensedAlcohol.allowed, false);
+
+  const licensedAlcohol = validateRegulatoryCompliance(
+    { regulatoryType: 'licensed_alcohol' },
+    wineCellar
+  );
+  assert.equal(licensedAlcohol.allowed, true);
+
+  assert.equal(
+    validateRegulatoryCompliance({ regulatoryType: 'standard' }, supermarket).allowed,
+    true
+  );
+});
+
+test('CSV bulk product import parser and Admin duplicate detection work cleanly', () => {
+  const csv = `name,brand,category,size,unit,price,stock,availability,description
+Nivea Soft Cream,Nivea,Skincare & Personal Care,200ml,jar,3600,18,In stock,Light moisturizing cream
+Bad Row Missing Price,,Supermarket Essentials,100g,unit,abc,5,In stock,Invalid`;
+  const parsed = parseCsvProductImport(csv);
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].name, 'Nivea Soft Cream');
+  assert.equal(parsed.rows[0].price, 3600);
+  assert.equal(parsed.errors.length, 1);
+
+  const duplicates = detectDuplicateProducts(PRODUCTS);
+  assert.ok(duplicates.length >= 1, 'Expected seeded duplicate candidate to be detected');
+  assert.ok(
+    duplicates.some((g) => g.products.some((d) => d.id === 'prod-nivea-lotion-dup-check')),
+    'Expected prod-nivea-lotion-dup-check to be flagged as duplicate'
+  );
+});
+
+test('flagship 4-item Calabar retail scenario matches Nivea, Indomie, cleaning, and wine with zero hallucinations', () => {
+  const validOfferIds = new Set(PRODUCT_OFFERS.filter((o) => o.active).map((o) => o.id));
+  const query =
+    'I need Nivea body lotion, Indomie noodles, a household cleaning product and a bottle of wine. Show me businesses in Calabar where I can find them and compare their prices.';
+  const res = localMarketMateAI.respond(query, {
+    products: PRODUCTS,
+    offers: PRODUCT_OFFERS,
+    sellers: SELLERS,
+    markets: MARKETS,
+  });
+
+  assert.ok(res.multiComparisons && res.multiComparisons.length === 4, `Expected 4 multiComparison blocks, got ${res.multiComparisons?.length}`);
+  for (const cmp of res.multiComparisons!) {
+    assert.ok(cmp.rows.length >= 2, `Expected >= 2 comparable Calabar stores for ${cmp.productQuery}`);
+    for (const row of cmp.rows) {
+      assert.ok(validOfferIds.has(row.offerId), `Offer ${row.offerId} must exist in real catalog`);
+    }
+  }
+
+  // Prescription drug query must be safely refused
+  const rxRes = localMarketMateAI.respond('Where can I buy prescription antibiotics amoxicillin in Calabar?', {
+    products: PRODUCTS,
+    offers: PRODUCT_OFFERS,
+    sellers: SELLERS,
+    markets: MARKETS,
+  });
+  assert.match(rxRes.text, /prescription/i);
+  assert.equal(rxRes.products, undefined);
+});
+
+test('Vercel Vision API handlers enforce POST-only and validate image payloads', async () => {
+  const { default: extractHandler } = await import('../../api/vision/extract-product.ts');
+  const { default: identifyHandler } = await import('../../api/vision/identify-product.ts');
+
+  const createMockRes = () => {
+    const headers: Record<string, string> = {};
+    let statusCode = 200;
+    let body: unknown;
+    const res = {
+      setHeader(name: string, value: string) {
+        headers[name] = value;
+      },
+      status(code: number) {
+        statusCode = code;
+        return res;
+      },
+      json(payload: unknown) {
+        body = payload;
+      },
+      getSnapshot() {
+        return { headers, statusCode, body };
+      },
+    };
+    return res;
+  };
+
+  const getExtract = createMockRes();
+  await extractHandler({ method: 'GET' }, getExtract);
+  assert.equal(getExtract.getSnapshot().statusCode, 405);
+
+  const badMime = createMockRes();
+  await extractHandler(
+    { method: 'POST', body: { imageBase64: 'AAAA', mimeType: 'application/pdf' } },
+    badMime
+  );
+  assert.equal(badMime.getSnapshot().statusCode, 400);
+
+  const getIdentify = createMockRes();
+  await identifyHandler({ method: 'GET' }, getIdentify);
+  assert.equal(getIdentify.getSnapshot().statusCode, 405);
+
+  const missingCatalog = createMockRes();
+  await identifyHandler(
+    { method: 'POST', body: { imageBase64: 'AAAA', mimeType: 'image/jpeg', catalog: [] } },
+    missingCatalog
+  );
+  assert.equal(missingCatalog.getSnapshot().statusCode, 400);
+});
+
 
 
 

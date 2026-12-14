@@ -1,8 +1,22 @@
 import React from 'react';
-import { Heart, Plus, Scale } from 'lucide-react';
+import {
+  Heart,
+  MapPin,
+  Navigation,
+  Plus,
+  Scale,
+  ShieldCheck,
+  Wine,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { Product, ProductOffer } from '../types';
+import type { Product, ProductOffer } from '../types';
 import { formatNaira, formatRelativeTime } from '../utils/format';
+import {
+  buildGoogleMapsDirectionsUrl,
+  calculateDistanceKm,
+  getCoordinatesForArea,
+  getSellerCoordinates,
+} from '../utils/geoAndRetail';
 import { SafeImage } from './SafeImage';
 
 interface ProductCardProps {
@@ -25,6 +39,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     toggleSavedProduct,
     addToCart,
     navigate,
+    selectedLocation,
+    recordProductView,
   } = useApp();
 
   const category = categories.find((c) => c.id === product.categoryId);
@@ -33,40 +49,53 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const sellerCount = offers.filter((o) => o.productId === product.id && o.active).length;
   const isSaved = savedProductIds.includes(product.id);
 
+  const userCoords = getCoordinatesForArea(selectedLocation);
+  const sellerCoords = seller
+    ? getSellerCoordinates(seller, markets)
+    : market?.coordinates ?? userCoords;
+  const distanceKm = calculateDistanceKm(userCoords, sellerCoords);
+
+  const openDetail = () => {
+    recordProductView(product.id);
+    navigate({ page: 'product-detail', param: product.id });
+  };
+
   if (viewMode === 'list') {
     return (
       <article className="bg-white border border-[#E4E4DD] rounded-lg p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center hover:border-[#0F3D2E]/40 transition-colors">
         <button
           type="button"
-          onClick={() => navigate({ page: 'product-detail', param: product.id })}
-          className="w-full sm:w-32 h-24 rounded-md overflow-hidden shrink-0 bg-[#F2F1EC] text-left"
+          onClick={openDetail}
+          className="w-full sm:w-32 h-24 rounded-md overflow-hidden shrink-0 bg-[#F2F1EC] text-left relative"
         >
           <SafeImage src={product.image} alt={product.name} className="w-full h-full object-cover" />
+          {offer.sponsored && (
+            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#141917]/85 text-[#BEF264] text-[10px] font-semibold uppercase tracking-wide">
+              Sponsored
+            </span>
+          )}
         </button>
 
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center gap-2 text-xs text-[#6C7872] flex-wrap">
             <span>{category?.name}</span>
             <span aria-hidden="true">·</span>
-            <span>{market?.name}</span>
+            <span>{seller?.zone || market?.name}</span>
             <span aria-hidden="true">·</span>
-            <span className="text-[#0F3D2E] font-medium">{offer.freshness}</span>
+            <span className="font-mono text-[#0F3D2E]">{distanceKm} km</span>
             <span aria-hidden="true">·</span>
             <span>Updated {formatRelativeTime(offer.lastUpdated)}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate({ page: 'product-detail', param: product.id })}
-            className="text-left block group"
-          >
+          <button type="button" onClick={openDetail} className="text-left block group">
             <h3 className="text-base font-semibold text-[#141917] group-hover:text-[#0F3D2E] transition-colors">
               {product.name}
             </h3>
           </button>
 
           <p className="text-xs text-[#48544E] line-clamp-1">
-            {seller?.businessName} · {offer.availability} ({sellerCount} {sellerCount === 1 ? 'offer' : 'offers'})
+            {seller?.businessName} ({seller?.businessType || 'Retail Store'}) · {offer.availability} ·{' '}
+            {sellerCount} {sellerCount === 1 ? 'store' : 'stores'}
           </p>
         </div>
 
@@ -83,21 +112,21 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
+            <a
+              href={buildGoogleMapsDirectionsUrl(sellerCoords, seller?.businessName)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F3D2E] bg-[#E8F3ED] rounded-md hover:bg-[#D7EAE0] whitespace-nowrap"
+            >
+              <Navigation className="w-3 h-3" />
+              Directions
+            </a>
             <button
               type="button"
               onClick={() => navigate({ page: 'compare', param: product.id })}
-              className="px-3 py-1.5 text-xs font-medium text-[#0F3D2E] border border-[#E4E4DD] rounded-md hover:bg-[#F2F8F5] transition-colors whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs font-medium text-[#0F3D2E] border border-[#E4E4DD] rounded-md hover:bg-[#F2F8F5] transition-colors whitespace-nowrap"
             >
               Compare
-            </button>
-            <button
-              type="button"
-              disabled={offer.availability === 'Out of stock'}
-              onClick={() => addToCart(offer.id, 1)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add
             </button>
           </div>
         </div>
@@ -110,12 +139,31 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       <div className="relative aspect-[4/3] bg-[#F2F1EC] overflow-hidden">
         <button
           type="button"
-          onClick={() => navigate({ page: 'product-detail', param: product.id })}
+          onClick={openDetail}
           className="w-full h-full block"
           aria-label={`View ${product.name}`}
         >
           <SafeImage src={product.image} alt={product.name} className="w-full h-full object-cover" />
         </button>
+
+        <div className="absolute top-2.5 left-2.5 flex flex-col gap-1">
+          {offer.sponsored && (
+            <span className="px-2 py-0.5 rounded bg-[#141917]/88 text-[#BEF264] text-[10px] font-semibold uppercase tracking-wide w-fit">
+              Sponsored
+            </span>
+          )}
+          {product.regulatoryType === 'otc_pharmacy' && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-900/90 text-white text-[10px] font-semibold w-fit">
+              <ShieldCheck className="w-3 h-3" /> Verified Pharmacy · OTC
+            </span>
+          )}
+          {product.regulatoryType === 'licensed_alcohol' && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-900/90 text-white text-[10px] font-semibold w-fit">
+              <Wine className="w-3 h-3" /> 18+ Licensed Store
+            </span>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={() => toggleSavedProduct(product.id)}
@@ -129,24 +177,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </div>
 
       <div className="p-4 flex flex-col flex-1">
-        <div className="flex items-center gap-1.5 text-[11px] text-[#6C7872] truncate">
+        <div className="flex items-center justify-between gap-1.5 text-[11px] text-[#6C7872]">
           <span className="truncate">{category?.name}</span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate">{market?.name}</span>
+          <span className="inline-flex items-center gap-0.5 font-mono text-[#0F3D2E] shrink-0">
+            <MapPin className="w-3 h-3" />
+            {distanceKm} km
+          </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate({ page: 'product-detail', param: product.id })}
-          className="text-left mt-1 group"
-        >
+        <button type="button" onClick={openDetail} className="text-left mt-1 group">
           <h3 className="text-[15px] font-semibold text-[#141917] leading-snug line-clamp-2 group-hover:text-[#0F3D2E] transition-colors">
             {product.name}
           </h3>
         </button>
 
         <p className="text-xs text-[#6C7872] mt-1 truncate">
-          {seller?.businessName}
+          {seller?.businessName} · {seller?.zone || market?.name}
         </p>
 
         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#48544E]">
@@ -162,9 +208,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             {offer.availability}
           </span>
           <span aria-hidden="true">·</span>
-          <span>{offer.freshness}</span>
-          <span aria-hidden="true">·</span>
-          <span>{formatRelativeTime(offer.lastUpdated)}</span>
+          <span>Updated {formatRelativeTime(offer.lastUpdated)}</span>
         </div>
 
         <div className="mt-auto pt-3.5 border-t border-[#E4E4DD] flex items-end justify-between gap-2">
@@ -174,16 +218,26 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             </div>
             <div className="text-xs text-[#6C7872]">
               per {offer.unit}
-              {sellerCount > 1 ? ` · ${sellerCount} sellers` : ''}
+              {sellerCount > 1 ? ` · ${sellerCount} stores` : ''}
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
+            <a
+              href={buildGoogleMapsDirectionsUrl(sellerCoords, seller?.businessName)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Directions to physical store"
+              aria-label={`Get directions to ${seller?.businessName}`}
+              className="w-8 h-8 rounded-md border border-[#E4E4DD] flex items-center justify-center text-[#0F3D2E] hover:bg-[#F2F8F5] transition-colors"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+            </a>
             {sellerCount > 1 && (
               <button
                 type="button"
                 onClick={() => navigate({ page: 'compare', param: product.id })}
-                title={`Compare ${sellerCount} offers`}
+                title={`Compare ${sellerCount} Calabar store offers`}
                 aria-label={`Compare prices for ${product.name}`}
                 className="w-8 h-8 rounded-md border border-[#E4E4DD] flex items-center justify-center text-[#0F3D2E] hover:bg-[#F2F8F5] transition-colors"
               >
@@ -194,11 +248,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               type="button"
               disabled={offer.availability === 'Out of stock'}
               onClick={() => addToCart(offer.id, 1)}
-              aria-label={`Add ${product.name} to cart`}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
+              aria-label={`Add ${product.name} to list`}
+              title="Add to Shopping List / Cart"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add
+              Save
             </button>
           </div>
         </div>

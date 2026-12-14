@@ -2,9 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
+  Camera,
   ClipboardPlus,
+  MapPin,
+  MessageCircle,
   Mic,
   MicOff,
+  Navigation,
+  Phone,
   Plus,
   RefreshCw,
   Send,
@@ -14,6 +19,7 @@ import {
   Trash2,
   Volume2,
 } from 'lucide-react';
+import { ProductPhotoScannerModal } from '../../components/ProductPhotoScannerModal';
 import { SafeImage } from '../../components/SafeImage';
 import { useApp } from '../../context/AppContext';
 import { useSpeechToText } from '../../hooks/useSpeechToText';
@@ -21,14 +27,18 @@ import { AssistantMessage, AssistantSuggestedItem } from '../../types';
 import { localMarketMateAI } from '../../utils/aiAssistant';
 import { formatNaira } from '../../utils/format';
 import { buildCatalogSnapshot } from '../../utils/geminiGrounding';
+import { buildGoogleMapsDirectionsUrl, buildTelUrl, buildWhatsAppUrl } from '../../utils/geoAndRetail';
 import { DEMO_VOICE_SAMPLES, normalizeSpokenQuery } from '../../utils/voiceAndAlerts';
 
+const FLAGSHIP_PROMPT =
+  'I need Nivea body lotion, Indomie noodles, a household cleaning product and a bottle of wine. Show me businesses in Calabar where I can find them and compare their prices.';
+
 const SUGGESTED_PROMPTS = [
+  FLAGSHIP_PROMPT,
+  'Compare Nivea 400ml lotion prices across Calabar stores.',
   'I have ₦25,000. Help me buy foodstuff for my family.',
   'Where can I get affordable fresh fish in Calabar?',
   'Compare rice prices in Marian and Watt markets.',
-  'Create a shopping list for a family of four with ₦40,000.',
-  'I want to spend less on this shopping list.',
 ];
 
 export const MarketMateAssistantPage: React.FC = () => {
@@ -44,15 +54,18 @@ export const MarketMateAssistantPage: React.FC = () => {
     addToast,
     navigate,
     effectiveOffline,
+    recordSearchQuery,
   } = useApp();
+
+  const [photoScannerOpen, setPhotoScannerOpen] = useState(false);
 
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
       id: 'welcome-msg',
       sender: 'assistant',
       timestamp: new Date().toISOString(),
-      text: 'Hello! I am MarketMate Assistant, your Calabar market intelligence companion. Tell me your Naira budget, ask me to compare prices across Marian, Watt, Ikot Ansa, and 8 Miles markets, or ask where to find fresh produce. Every price and seller I share comes directly from active local records—I never invent figures.',
-      followUpSuggestions: SUGGESTED_PROMPTS.slice(0, 4),
+      text: 'Welcome to MARKETMATE AI — Find it. Compare it. Get it. Ask for products across supermarkets, minimarts, verified pharmacies, cosmetics stores, wine shops, and local markets in Calabar. You can type multi-item requests, speak with the microphone, or scan a product photo. Every store and price shown comes directly from active local records.',
+      followUpSuggestions: SUGGESTED_PROMPTS.slice(0, 3),
     },
   ]);
 
@@ -103,6 +116,7 @@ export const MarketMateAssistantPage: React.FC = () => {
     async (rawText: string, options?: { mode?: 'live' | 'local'; skipUserBubble?: boolean }) => {
       const query = rawText.trim();
       if (!query) return;
+      recordSearchQuery(query);
 
       const activeMode = effectiveOffline ? 'local' : (options?.mode ?? engineMode);
       setApiError(null);
@@ -495,66 +509,220 @@ export const MarketMateAssistantPage: React.FC = () => {
                   <p>{msg.text}</p>
                 </div>
 
-                {/* Product Cards Inside Response */}
-                {msg.products && msg.products.length > 0 && (
-                  <div className="mt-3 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {msg.products.map((card) => (
+                {/* Multi-Item Cross-Category Comparison Tables (Flagship Scenario) */}
+                {msg.multiComparisons && msg.multiComparisons.length > 0 && (
+                  <div className="mt-3 w-full space-y-3">
+                    {msg.multiComparisons.map((group, idx) => (
                       <div
-                        key={card.offerId}
-                        className="bg-white border border-[#E4E4DD] rounded-lg p-3 flex items-center gap-3"
+                        key={`${group.productQuery}-${idx}`}
+                        className="bg-white border border-[#E4E4DD] rounded-xl overflow-hidden"
                       >
-                        <div className="w-16 h-16 rounded-md overflow-hidden bg-[#F2F1EC] shrink-0">
-                          <SafeImage src={card.image} alt={card.productName} className="w-full h-full object-cover" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() => navigate({ page: 'product-detail', param: card.productId })}
-                            className="text-xs font-semibold text-[#141917] hover:text-[#0F3D2E] truncate block text-left"
-                          >
-                            {card.productName}
-                          </button>
-                          <p className="text-[11px] text-[#6C7872] truncate">
-                            {card.sellerName} · {card.marketName}
-                          </p>
-                          <div className="flex items-center justify-between mt-1.5 gap-2">
-                            <span className="font-mono text-xs font-bold text-[#141917] tabular-nums">
-                              {formatNaira(card.price)}
-                              <span className="font-sans font-normal text-[#6C7872]"> / {card.unit}</span>
+                        <div className="px-4 py-2.5 bg-[#EEF5F0] border-b border-[#DCE7E0] flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#0F3D2E]">
+                              {group.categoryLabel}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => addToCart(card.offerId, 1)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-[11px] font-medium rounded whitespace-nowrap"
-                            >
-                              <Plus className="w-3 h-3" />
-                              Add
-                            </button>
+                            <h3 className="text-xs sm:text-sm font-bold text-[#141917]">
+                              {group.productQuery}
+                            </h3>
                           </div>
+                          <span className="text-[11px] font-medium text-[#0F3D2E]">
+                            {group.rows.length} Calabar {group.rows.length === 1 ? 'business' : 'businesses'}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-[#E4E4DD] text-[#6C7872]">
+                                <th className="px-3.5 py-2 font-medium">Business & Location</th>
+                                <th className="px-3.5 py-2 font-medium">Spec / Unit</th>
+                                <th className="px-3.5 py-2 font-medium text-right">Price</th>
+                                <th className="px-3.5 py-2 font-medium text-right">Visit / Contact</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E4E4DD]">
+                              {group.rows.map((row, rowIdx) => (
+                                <tr key={row.offerId} className={rowIdx === 0 ? 'bg-[#F8FCF9]' : ''}>
+                                  <td className="px-3.5 py-2.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          row.sellerId && navigate({ page: 'seller-detail', param: row.sellerId })
+                                        }
+                                        className="font-semibold text-[#141917] hover:text-[#0F3D2E] text-left"
+                                      >
+                                        {row.sellerName}
+                                      </button>
+                                      {rowIdx === 0 && group.rows.length > 1 && (
+                                        <span className="text-[10px] font-semibold bg-[#0F3D2E] text-white px-1.5 py-0.5 rounded">
+                                          Lowest
+                                        </span>
+                                      )}
+                                      {row.sponsored && (
+                                        <span className="text-[10px] font-semibold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                          Sponsored
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-[#6C7872] flex items-center gap-1 mt-0.5">
+                                      <MapPin className="w-3 h-3 shrink-0 text-[#0F3D2E]" />
+                                      <span>
+                                        {row.businessType ? `${row.businessType} · ` : ''}
+                                        {row.address || row.marketName} · {row.lastUpdated}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-[#48544E] whitespace-nowrap">
+                                    {row.unit}
+                                    <div className="text-[10px] text-[#15803D]">{row.availability}</div>
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-right font-mono font-bold text-[#141917] tabular-nums whitespace-nowrap">
+                                    {formatNaira(row.price)}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-right">
+                                    <div className="inline-flex items-center justify-end gap-1 flex-wrap">
+                                      {row.coordinates && (
+                                        <a
+                                          href={buildGoogleMapsDirectionsUrl(row.coordinates, row.sellerName)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0F3D2E] text-white text-[10px] font-semibold hover:bg-[#16533F]"
+                                        >
+                                          <Navigation className="w-3 h-3" /> Directions
+                                        </a>
+                                      )}
+                                      {row.whatsapp && (
+                                        <a
+                                          href={buildWhatsAppUrl(
+                                            row.whatsapp,
+                                            `Hello ${row.sellerName}, I saw ${row.productName} (${formatNaira(row.price)}) on MARKETMATE AI. Is it in stock?`
+                                          )}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E8F5EC] text-[#0F5132] text-[10px] font-semibold hover:bg-[#D7EEDF]"
+                                        >
+                                          <MessageCircle className="w-3 h-3" /> WhatsApp
+                                        </a>
+                                      )}
+                                      {row.phone && (
+                                        <a
+                                          href={buildTelUrl(row.phone)}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#DCDAD2] text-[#141917] text-[10px] font-semibold hover:border-[#0F3D2E]"
+                                        >
+                                          <Phone className="w-3 h-3" /> Call
+                                        </a>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="px-4 py-2 bg-[#FAF6EE] border-t border-[#E4E4DD] text-[11px] text-[#78490E]">
+                          {group.unitNote}
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
 
-                {/* Comparison Table Inside Response */}
+                {/* Product Cards Inside Response */}
+                {msg.products && msg.products.length > 0 && (
+                  <div className="mt-3 w-full grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {msg.products.map((card) => (
+                      <div
+                        key={card.offerId}
+                        className="bg-white border border-[#E4E4DD] rounded-lg p-3 flex flex-col gap-2.5"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-16 h-16 rounded-md overflow-hidden bg-[#F2F1EC] shrink-0">
+                            <SafeImage src={card.image} alt={card.productName} className="w-full h-full object-cover" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => navigate({ page: 'product-detail', param: card.productId })}
+                              className="text-xs font-semibold text-[#141917] hover:text-[#0F3D2E] truncate block text-left"
+                            >
+                              {card.productName}
+                            </button>
+                            <p className="text-[11px] text-[#6C7872] truncate">
+                              {card.sellerName} · {card.marketName}
+                            </p>
+                            <div className="flex items-center justify-between mt-1 gap-2">
+                              <span className="font-mono text-xs font-bold text-[#141917] tabular-nums">
+                                {formatNaira(card.price)}
+                                <span className="font-sans font-normal text-[#6C7872]"> / {card.unit}</span>
+                              </span>
+                              <span className="text-[10px] text-[#15803D] font-medium">{card.availability}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#ECEAE2]">
+                          {card.coordinates && (
+                            <a
+                              href={buildGoogleMapsDirectionsUrl(card.coordinates, card.sellerName)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0F3D2E] text-white text-[10px] font-semibold"
+                            >
+                              <Navigation className="w-3 h-3" /> Directions
+                            </a>
+                          )}
+                          {card.whatsapp && (
+                            <a
+                              href={buildWhatsAppUrl(
+                                card.whatsapp,
+                                `Hello ${card.sellerName}, is ${card.productName} (${formatNaira(card.price)}) currently in stock?`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E8F5EC] text-[#0F5132] text-[10px] font-semibold"
+                            >
+                              <MessageCircle className="w-3 h-3" /> WhatsApp
+                            </a>
+                          )}
+                          {card.phone && (
+                            <a
+                              href={buildTelUrl(card.phone)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#DCDAD2] text-[#141917] text-[10px] font-semibold"
+                            >
+                              <Phone className="w-3 h-3" /> Call
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => addToCart(card.offerId, 1)}
+                            className="ml-auto inline-flex items-center gap-1 px-2 py-1 border border-[#0F3D2E] text-[#0F3D2E] hover:bg-[#0F3D2E] hover:text-white text-[10px] font-semibold rounded"
+                          >
+                            <Plus className="w-3 h-3" /> Save
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Single Product Comparison Table Inside Response */}
                 {msg.comparisons && (
                   <div className="mt-3 w-full bg-white border border-[#E4E4DD] rounded-lg overflow-hidden">
                     <div className="px-4 py-2.5 bg-[#F8F7F4] border-b border-[#E4E4DD] flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#141917]">
                         Price Comparison: {msg.comparisons.productQuery}
                       </span>
-                      <span className="text-[11px] text-[#6C7872]">Demo Data</span>
+                      <span className="text-[11px] text-[#6C7872]">Verified Calabar Listings</span>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="border-b border-[#E4E4DD] text-[#6C7872]">
-                            <th className="px-3.5 py-2 font-medium">Seller & Market</th>
-                            <th className="px-3.5 py-2 font-medium">Unit</th>
+                            <th className="px-3.5 py-2 font-medium">Business & Location</th>
+                            <th className="px-3.5 py-2 font-medium">Unit / Spec</th>
                             <th className="px-3.5 py-2 font-medium text-right">Price</th>
                             <th className="px-3.5 py-2 font-medium text-right">Updated</th>
-                            <th className="px-3.5 py-2 font-medium text-right">Action</th>
+                            <th className="px-3.5 py-2 font-medium text-right">Visit / Contact</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#E4E4DD]">
@@ -563,7 +731,7 @@ export const MarketMateAssistantPage: React.FC = () => {
                               <td className="px-3.5 py-2.5">
                                 <div className="font-medium text-[#141917]">{row.sellerName}</div>
                                 <div className="text-[11px] text-[#6C7872]">
-                                  {row.marketName} · {row.freshness}
+                                  {row.address || row.marketName} · {row.freshness}
                                 </div>
                               </td>
                               <td className="px-3.5 py-2.5 text-[#48544E]">{row.unit}</td>
@@ -574,13 +742,28 @@ export const MarketMateAssistantPage: React.FC = () => {
                                 {row.lastUpdated}
                               </td>
                               <td className="px-3.5 py-2.5 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => addToCart(row.offerId, 1)}
-                                  className="px-2.5 py-1 bg-[#0F3D2E] text-white text-[11px] font-medium rounded hover:bg-[#16523E]"
-                                >
-                                  Add
-                                </button>
+                                <div className="inline-flex items-center gap-1">
+                                  {row.coordinates && (
+                                    <a
+                                      href={buildGoogleMapsDirectionsUrl(row.coordinates, row.sellerName)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2 py-1 bg-[#0F3D2E] text-white text-[10px] font-semibold rounded"
+                                    >
+                                      Directions
+                                    </a>
+                                  )}
+                                  {row.whatsapp && (
+                                    <a
+                                      href={buildWhatsAppUrl(row.whatsapp, `Hello ${row.sellerName}, is ${row.productName} available?`)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2 py-1 bg-[#E8F5EC] text-[#0F5132] text-[10px] font-semibold rounded"
+                                    >
+                                      WhatsApp
+                                    </a>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -866,6 +1049,15 @@ export const MarketMateAssistantPage: React.FC = () => {
                 <MicOff className="w-4 h-4" />
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setPhotoScannerOpen(true)}
+              aria-label="Scan product photo"
+              title="Identify product by uploading a photo (Gemini Vision)"
+              className="w-11 h-11 rounded-lg border bg-white border-[#E4E4DD] text-[#0F3D2E] hover:border-[#0F3D2E] hover:bg-[#E6F2EC] flex items-center justify-center transition-colors shrink-0"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
             <label htmlFor="assistant-input" className="sr-only">
               Ask MarketMate Assistant
             </label>
@@ -877,7 +1069,7 @@ export const MarketMateAssistantPage: React.FC = () => {
               placeholder={
                 activeListening
                   ? 'Listening... speak your shopping request or list items'
-                  : 'Ask or tap the mic — e.g. “I have ₦25,000. Help me buy foodstuff for my family.”'
+                  : 'Ask anything — e.g. “I need Nivea lotion, Indomie, cleaning product and wine in Calabar”'
               }
               className="flex-1 min-w-0 bg-white border border-[#E4E4DD] rounded-lg px-4 py-2.5 text-sm text-[#141917] placeholder:text-[#6C7872]"
             />
@@ -892,6 +1084,11 @@ export const MarketMateAssistantPage: React.FC = () => {
           </form>
         </section>
       </div>
+      <ProductPhotoScannerModal
+        open={photoScannerOpen}
+        onClose={() => setPhotoScannerOpen(false)}
+        mode="customer"
+      />
     </div>
   );
 };

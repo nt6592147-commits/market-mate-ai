@@ -15,6 +15,15 @@ import {
   ShoppingList,
 } from '../types';
 import { ASSETS } from './assets';
+import {
+  EXTRA_CALABAR_HUBS,
+  LEGACY_CATEGORY_REMAP,
+  RETAIL_CATEGORIES,
+  RETAIL_OFFERS,
+  RETAIL_PRODUCTS,
+  RETAIL_SELLERS,
+} from './retailCatalogData';
+import { CALABAR_ZONE_COORDS, resolveCalabarZone } from '../utils/geoAndRetail';
 
 const BASE_TIME = new Date('2026-12-13T10:30:00Z').getTime();
 const hoursAgo = (h: number) => new Date(BASE_TIME - h * 3600_000).toISOString();
@@ -42,8 +51,10 @@ export const MARKETS: Market[] = [
     peakHours: '6:30 AM – 6:30 PM',
     image: ASSETS.heroMarket,
     accentColor: '#0F3D2E',
-    popularCategories: ['cat-grains', 'cat-vegetables', 'cat-fish', 'cat-cooking'],
+    popularCategories: ['cat-groceries', 'cat-supermarket', 'cat-skincare', 'cat-pharmacy'],
     active: true,
+    zone: 'Marian',
+    coordinates: CALABAR_ZONE_COORDS.Marian,
   },
   {
     id: 'mkt-watt',
@@ -55,8 +66,10 @@ export const MARKETS: Market[] = [
     peakHours: '7:00 AM – 6:00 PM',
     image: ASSETS.rice,
     accentColor: '#1E5B45',
-    popularCategories: ['cat-grains', 'cat-meat', 'cat-household', 'cat-cooking'],
+    popularCategories: ['cat-groceries', 'cat-household', 'cat-cleaning', 'cat-supermarket'],
     active: true,
+    zone: 'Watt Market',
+    coordinates: CALABAR_ZONE_COORDS['Watt Market'],
   },
   {
     id: 'mkt-ikot-ansa',
@@ -64,12 +77,14 @@ export const MARKETS: Market[] = [
     slug: 'ikot-ansa-market',
     area: 'Murtala Mohammed Highway, Ikot Ansa',
     locationDescription:
-      'Convenient northern Calabar market serving Federal Housing, Parliamentary, and Ikot Ansa estates with fresh farm tubers, plantains, vegetables, and smoked fish.',
+      'Convenient northern Calabar market serving Federal Housing, Parliamentary, and Ikot Ansa estates with fresh farm tubers, plantains, electronics, and household essentials.',
     peakHours: '6:30 AM – 6:00 PM',
     image: ASSETS.yamsPlantains,
     accentColor: '#2D6A4F',
-    popularCategories: ['cat-tubers', 'cat-vegetables', 'cat-fish', 'cat-fruits'],
+    popularCategories: ['cat-groceries', 'cat-electronics', 'cat-household'],
     active: true,
+    zone: 'Ikot Ansa',
+    coordinates: CALABAR_ZONE_COORDS['Ikot Ansa'],
   },
   {
     id: 'mkt-8miles',
@@ -77,16 +92,21 @@ export const MARKETS: Market[] = [
     slug: '8-miles-market',
     area: '8 Miles Junction, Calabar–Ikom Highway',
     locationDescription:
-      'Gateway agricultural wholesale market where farm trucks from northern Cross River offload yams, garri, palm oil, pepper, and bulk grains at competitive prices.',
+      'Gateway agricultural wholesale and cash-and-carry retail hub where farm produce, bulk groceries, cleaning supplies, and beverages trade at competitive prices.',
     peakHours: '6:00 AM – 5:30 PM',
     image: ASSETS.tomatoesVegetables,
     accentColor: '#3B6E52',
-    popularCategories: ['cat-tubers', 'cat-grains', 'cat-vegetables', 'cat-cooking'],
+    popularCategories: ['cat-groceries', 'cat-supermarket', 'cat-cleaning', 'cat-wine-beverages'],
     active: true,
+    zone: '8 Miles',
+    coordinates: CALABAR_ZONE_COORDS['8 Miles'],
   },
+  ...EXTRA_CALABAR_HUBS,
 ];
 
-export const CATEGORIES: Category[] = [
+export const CATEGORIES: Category[] = RETAIL_CATEGORIES;
+
+const LEGACY_CATEGORIES_ARCHIVE: Category[] = [
   {
     id: 'cat-grains',
     name: 'Rice & Grains',
@@ -196,8 +216,9 @@ export const CATEGORIES: Category[] = [
     iconKey: 'shopping-bag',
   },
 ];
+void LEGACY_CATEGORIES_ARCHIVE;
 
-export const SELLERS: Seller[] = [
+const LEGACY_SELLERS_RAW: Seller[] = [
   {
     id: 'sel-ekanem',
     businessName: 'Ekanem Foodstuff Depot (Demo Seller)',
@@ -452,7 +473,32 @@ export const SELLERS: Seller[] = [
   },
 ];
 
-export const PRODUCTS: Product[] = [
+const MARKET_BY_ID = new Map(MARKETS.map((m) => [m.id, m]));
+
+const ENRICHED_LEGACY_SELLERS: Seller[] = LEGACY_SELLERS_RAW.map((s, idx) => {
+  const mkt = MARKET_BY_ID.get(s.marketId);
+  const zone = mkt?.zone ?? resolveCalabarZone(mkt?.name);
+  const baseCoords = mkt?.coordinates ?? CALABAR_ZONE_COORDS[zone];
+  const jitterLat = ((idx % 5) - 2) * 0.0014;
+  const jitterLng = (((idx * 3) % 5) - 2) * 0.0014;
+  return {
+    ...s,
+    businessType: 'Traditional Market Stall',
+    address: s.stallNumber,
+    whatsapp: s.phone.replace(/\s*\(Demo\)/i, ''),
+    zone,
+    coordinates: {
+      lat: Number((baseCoords.lat + jitterLat).toFixed(5)),
+      lng: Number((baseCoords.lng + jitterLng).toFixed(5)),
+    },
+    subscriptionTier: idx < 3 ? 'STARTER' : 'FREE',
+    categories: Array.from(new Set(s.categories.map((c) => LEGACY_CATEGORY_REMAP[c] || c))),
+  };
+});
+
+export const SELLERS: Seller[] = [...RETAIL_SELLERS, ...ENRICHED_LEGACY_SELLERS];
+
+const LEGACY_PRODUCTS_RAW: Product[] = [
   {
     id: 'prod-rice-local',
     name: 'Long-Grain Local Parboiled Rice',
@@ -1140,7 +1186,15 @@ export const PRODUCTS: Product[] = [
   },
 ];
 
-export const PRODUCT_OFFERS: ProductOffer[] = [
+const ENRICHED_LEGACY_PRODUCTS: Product[] = LEGACY_PRODUCTS_RAW.map((p) => ({
+  ...p,
+  categoryId: LEGACY_CATEGORY_REMAP[p.categoryId] || 'cat-groceries',
+  regulatoryType: 'standard',
+}));
+
+export const PRODUCTS: Product[] = [...RETAIL_PRODUCTS, ...ENRICHED_LEGACY_PRODUCTS];
+
+const LEGACY_PRODUCT_OFFERS_RAW: ProductOffer[] = [
   // Rice (Local) - all 4 Calabar markets, matching mudu + different 5kg/50kg units to demonstrate unit comparability!
   {
     id: 'off-rice-marian-mudu',
@@ -2330,6 +2384,8 @@ export const PRODUCT_OFFERS: ProductOffer[] = [
     views: 141,
   },
 ];
+
+export const PRODUCT_OFFERS: ProductOffer[] = [...RETAIL_OFFERS, ...LEGACY_PRODUCT_OFFERS_RAW];
 
 export const INITIAL_CUSTOMER_PROFILE: CustomerProfile = {
   id: 'cust-1',

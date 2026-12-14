@@ -1,5 +1,34 @@
 export type PortalRole = 'customer' | 'seller' | 'admin';
 
+export type BusinessType =
+  | 'Supermarket'
+  | 'Minimart'
+  | 'Pharmacy'
+  | 'Cosmetics Store'
+  | 'Wine & Beverage Store'
+  | 'Electronics Store'
+  | 'Fashion Boutique'
+  | 'Household & Cleaning Store'
+  | 'Traditional Market Stall'
+  | 'Retail Store';
+
+export type SubscriptionTier = 'FREE' | 'STARTER' | 'GROWTH' | 'BUSINESS PRO';
+
+export type CalabarZone =
+  | 'Marian'
+  | 'Watt Market'
+  | '8 Miles'
+  | 'Ikot Ansa'
+  | 'Calabar Municipal'
+  | 'Calabar South';
+
+export type RegulatoryType = 'standard' | 'otc_pharmacy' | 'licensed_alcohol';
+
+export interface GeoCoordinates {
+  lat: number;
+  lng: number;
+}
+
 export type MeasurementUnit =
   | 'kg'
   | 'mudu'
@@ -14,7 +43,19 @@ export type MeasurementUnit =
   | 'bottle'
   | 'crate'
   | 'pack'
-  | 'tuber';
+  | 'tuber'
+  | '250ml bottle'
+  | '400ml bottle'
+  | '500ml bottle'
+  | '750ml bottle'
+  | '70g pack'
+  | '40-pack carton'
+  | 'carton'
+  | 'box'
+  | 'strip'
+  | 'tube'
+  | 'jar'
+  | 'unit';
 
 export type PriceFreshness =
   | 'Vendor confirmed'
@@ -57,6 +98,8 @@ export interface Market {
   accentColor: string;
   popularCategories: string[];
   active: boolean;
+  zone?: CalabarZone;
+  coordinates?: GeoCoordinates;
 }
 
 export interface Category {
@@ -88,6 +131,15 @@ export interface Seller {
   avatarColor: string;
   isDemo: true;
   responseTime: string;
+  businessType?: BusinessType;
+  address?: string;
+  whatsapp?: string;
+  zone?: CalabarZone;
+  coordinates?: GeoCoordinates;
+  subscriptionTier?: SubscriptionTier;
+  pharmacyVerified?: boolean;
+  alcoholLicensed?: boolean;
+  featuredBusiness?: boolean;
 }
 
 export interface PriceHistoryPoint {
@@ -110,6 +162,9 @@ export interface ProductOffer {
   active: boolean;
   isDemo: true;
   views: number;
+  sponsored?: boolean;
+  sizeLabel?: string;
+  packagingLabel?: string;
 }
 
 export interface Product {
@@ -125,6 +180,12 @@ export interface Product {
   defaultUnit: MeasurementUnit;
   priceHistory: PriceHistoryPoint[]; // Clearly labelled as simulated
   isDemo: true;
+  brand?: string;
+  size?: string;
+  packaging?: string;
+  variant?: string;
+  regulatoryType?: RegulatoryType;
+  requiresPrescription?: boolean;
 }
 
 export interface CartItem {
@@ -306,12 +367,23 @@ export interface AssistantProductCard {
   offerId: string;
   productId: string;
   productName: string;
+  sellerId?: string;
   sellerName: string;
+  businessType?: BusinessType;
   marketName: string;
+  address?: string;
+  phone?: string;
+  whatsapp?: string;
+  coordinates?: GeoCoordinates;
+  brand?: string;
+  size?: string;
+  sponsored?: boolean;
+  regulatoryType?: RegulatoryType;
   price: number;
   unit: MeasurementUnit;
   freshness: PriceFreshness;
   availability: AvailabilityStatus;
+  lastUpdated?: string;
   image: string;
 }
 
@@ -328,9 +400,19 @@ export interface AssistantSuggestedItem {
 
 export interface AssistantComparisonRow {
   offerId: string;
+  productId?: string;
   productName: string;
+  sellerId?: string;
   sellerName: string;
+  businessType?: BusinessType;
   marketName: string;
+  address?: string;
+  phone?: string;
+  whatsapp?: string;
+  coordinates?: GeoCoordinates;
+  brand?: string;
+  size?: string;
+  sponsored?: boolean;
   price: number;
   unit: MeasurementUnit;
   lastUpdated: string;
@@ -357,6 +439,12 @@ export interface AssistantMessage {
     rows: AssistantComparisonRow[];
     unitNote: string;
   };
+  multiComparisons?: Array<{
+    productQuery: string;
+    categoryLabel: string;
+    rows: AssistantComparisonRow[];
+    unitNote: string;
+  }>;
   followUpSuggestions?: string[];
   source?: 'gemini' | 'local';
 }
@@ -416,4 +504,60 @@ export interface SellerAlert {
   unit?: MeasurementUnit;
   amount?: number;
 }
+
+export interface RegisteredUserAccount {
+  id: string;
+  role: 'customer' | 'seller';
+  fullName: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  salt: string;
+  calabarZone: CalabarZone;
+  sellerId?: string;
+  createdAt: string;
+}
+
+export interface SearchTrendRecord {
+  query: string;
+  count: number;
+  lastSearchedAt: string;
+  matchedProductsCount: number;
+}
+
+export interface CustomerEnquiry {
+  id: string;
+  sellerId: string;
+  sellerName: string;
+  productId?: string;
+  productName: string;
+  customerName: string;
+  customerPhone: string;
+  message: string;
+  channel: 'In-app Enquiry' | 'WhatsApp' | 'Phone Call';
+  status: 'New' | 'Replied';
+  sellerReply?: string;
+  createdAt: string;
+}
+
+export interface VisionExtractedProduct {
+  brand: string;
+  productName: string;
+  categoryId: string;
+  size: string;
+  packaging: string;
+  unit: MeasurementUnit;
+  description: string;
+  confidenceNote: string;
+}
+
+export interface VisionProductMatchResponse {
+  detectedName: string;
+  detectedBrand: string;
+  detectedCategory: string;
+  summary: string;
+  matchedOfferIds: string[];
+  model?: string;
+}
+
 

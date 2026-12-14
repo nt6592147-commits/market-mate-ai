@@ -8,7 +8,7 @@ export const DemoSwitcherBar: React.FC = () => {
 
   const roles: Array<{ id: PortalRole; label: string; icon: React.ReactNode }> = [
     { id: 'customer', label: 'Customer', icon: <User className="w-3.5 h-3.5" /> },
-    { id: 'seller', label: 'Seller', icon: <Store className="w-3.5 h-3.5" /> },
+    { id: 'seller', label: 'Business Owner', icon: <Store className="w-3.5 h-3.5" /> },
     { id: 'admin', label: 'Admin', icon: <ShieldCheck className="w-3.5 h-3.5" /> },
   ];
 
@@ -17,10 +17,10 @@ export const DemoSwitcherBar: React.FC = () => {
       <div className="max-w-[1360px] mx-auto px-3 sm:px-6 h-10 flex items-center justify-between gap-2 sm:gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono text-[10px] sm:text-[11px] tracking-wide text-[#A3E635] font-semibold whitespace-nowrap shrink-0">
-            DEMO MODE
+            CALABAR PILOT
           </span>
           <span className="hidden md:inline text-white/75 truncate">
-            Calabar Sample Dataset · Fictional Demo Sellers & Simulated Checkout
+            Find it. Compare it. Get it. · Local Retail Discovery Across Marian, Watt, 8 Miles, Ikot Ansa & More
           </span>
         </div>
 

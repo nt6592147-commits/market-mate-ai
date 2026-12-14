@@ -1,82 +1,123 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Clock, MapPin, Star, Store } from 'lucide-react';
+import { ArrowLeft, Clock, MapPin, Navigation, Star, Store } from 'lucide-react';
+import { CalabarStoreMap } from '../../components/CalabarStoreMap';
 import { ProductCard } from '../../components/ProductCard';
 import { SafeImage } from '../../components/SafeImage';
 import { useApp } from '../../context/AppContext';
+import {
+  buildGoogleMapsDirectionsUrl,
+  CALABAR_ZONE_COORDS,
+  resolveCalabarZone,
+} from '../../utils/geoAndRetail';
 
 export const MarketsExplorerPage: React.FC = () => {
-  const { markets, sellers, offers, categories, navigate } = useApp();
+  const { markets, sellers, offers, categories, selectedLocation, navigate } = useApp();
 
   return (
     <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-8 space-y-8">
       <div className="pb-6 border-b border-[#E4E4DD]">
-        <h1 className="font-display text-3xl font-bold text-[#141917]">Calabar Markets Explorer</h1>
+        <h1 className="font-display text-3xl font-bold text-[#141917]">
+          Calabar Retail Areas & Interactive Store Map
+        </h1>
         <p className="text-sm text-[#48544E] mt-1 max-w-2xl">
-          Discover active foodstuff stalls, daily prices, and fictional demonstration sellers across Calabar’s four major trading hubs.
+          Explore physical businesses and markets across Marian, Watt Market, 8 Miles, Ikot Ansa, Calabar Municipal, and Calabar South. Click any map pin to inspect stores and open Google Maps directions.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {markets.map((mkt) => {
-          const mktSellers = sellers.filter((s) => s.marketId === mkt.id);
-          const mktOffers = offers.filter((o) => o.marketId === mkt.id && o.active);
-          const popCats = mkt.popularCategories
-            .map((cid) => categories.find((c) => c.id === cid)?.name)
-            .filter(Boolean);
+      {/* Interactive Calabar Map */}
+      <CalabarStoreMap
+        sellers={sellers}
+        markets={markets}
+        userArea={selectedLocation}
+        onSelectSeller={(id) => navigate({ page: 'seller-detail', param: id })}
+      />
 
-          return (
-            <article
-              key={mkt.id}
-              className="bg-white border border-[#E4E4DD] rounded-xl overflow-hidden flex flex-col hover:border-[#0F3D2E] transition-colors"
-            >
-              <div className="aspect-[16/9] bg-[#F2F1EC] overflow-hidden relative">
-                <SafeImage src={mkt.image} alt={mkt.name} className="w-full h-full object-cover" />
-              </div>
+      {/* All 6 Commercial Hubs */}
+      <div className="space-y-4">
+        <h2 className="font-display text-xl font-bold text-[#141917]">
+          Calabar Commercial Hubs ({markets.length})
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {markets.map((mkt) => {
+            const mktSellers = sellers.filter((s) => s.marketId === mkt.id);
+            const mktOffers = offers.filter((o) => o.marketId === mkt.id && o.active);
+            const popCats = mkt.popularCategories
+              .map((cid) => categories.find((c) => c.id === cid)?.name)
+              .filter(Boolean);
+            const coords =
+              mkt.coordinates ?? CALABAR_ZONE_COORDS[resolveCalabarZone(mkt.area || mkt.name)];
 
-              <div className="p-6 flex-1 flex flex-col space-y-4">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-display text-xl font-bold text-[#141917]">{mkt.name}</h2>
-                    <span className="text-xs font-medium text-[#0F3D2E]">
-                      {mkt.active ? 'Active Demo Hub' : 'Inactive'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#6C7872] mt-1 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-[#0F3D2E]" />
-                    {mkt.area}
-                  </p>
+            return (
+              <article
+                key={mkt.id}
+                className="bg-white border border-[#E4E4DD] rounded-xl overflow-hidden flex flex-col hover:border-[#0F3D2E] transition-colors"
+              >
+                <div className="aspect-[16/9] bg-[#F2F1EC] overflow-hidden relative">
+                  <SafeImage src={mkt.image} alt={mkt.name} className="w-full h-full object-cover" />
+                  <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-white/90 text-[#0F3D2E] text-[11px] font-semibold">
+                    {mkt.zone ?? resolveCalabarZone(mkt.area)}
+                  </span>
                 </div>
 
-                <p className="text-sm text-[#48544E] leading-relaxed">{mkt.locationDescription}</p>
-
-                <div className="text-xs text-[#6C7872] space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>Typical hours: {mkt.peakHours}</span>
-                  </div>
+                <div className="p-5 flex-1 flex flex-col space-y-3.5">
                   <div>
-                    Popular categories:{' '}
-                    <span className="text-[#141917] font-medium">{popCats.join(' · ')}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-lg font-bold text-[#141917]">{mkt.name}</h3>
+                      <span className="text-[11px] font-medium text-[#0F3D2E]">
+                        {mkt.active ? 'Active Hub' : 'Inactive'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#6C7872] mt-1 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#0F3D2E]" />
+                      {mkt.area}
+                    </p>
                   </div>
-                </div>
 
-                <div className="mt-auto pt-4 border-t border-[#E4E4DD] flex items-center justify-between gap-4">
-                  <div className="text-xs text-[#48544E] tabular-nums">
-                    <strong className="text-[#141917]">{mktSellers.length}</strong> demo sellers ·{' '}
-                    <strong className="text-[#141917]">{mktOffers.length}</strong> active listings
+                  <p className="text-xs text-[#48544E] leading-relaxed line-clamp-3">
+                    {mkt.locationDescription}
+                  </p>
+
+                  <div className="text-xs text-[#6C7872] space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Hours: {mkt.peakHours}</span>
+                    </div>
+                    {popCats.length > 0 && (
+                      <div className="line-clamp-1">
+                        Key categories:{' '}
+                        <span className="text-[#141917] font-medium">{popCats.join(' · ')}</span>
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => navigate({ page: 'market-detail', param: mkt.id })}
-                    className="px-4 py-2 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
-                  >
-                    Open Market
-                  </button>
+
+                  <div className="mt-auto pt-3.5 border-t border-[#E4E4DD] flex items-center justify-between gap-2">
+                    <div className="text-xs text-[#48544E] tabular-nums">
+                      <strong className="text-[#141917]">{mktSellers.length}</strong> stores ·{' '}
+                      <strong className="text-[#141917]">{mktOffers.length}</strong> offers
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={buildGoogleMapsDirectionsUrl(coords, mkt.name)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E4E4DD] hover:border-[#0F3D2E] text-[#141917] text-xs font-semibold rounded-md"
+                      >
+                        <Navigation className="w-3 h-3" /> Map
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ page: 'market-detail', param: mkt.id })}
+                        className="px-3 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
+                      >
+                        Explore Hub
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </article>
-          );
-        })}
+              </article>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -87,11 +128,16 @@ export const MarketDetailPage: React.FC = () => {
   const [selectedCat, setSelectedCat] = useState('');
 
   const market = markets.find((m) => m.id === nav.param) ?? markets[0];
+  const coords =
+    market.coordinates ?? CALABAR_ZONE_COORDS[resolveCalabarZone(market.area || market.name)];
   const mktSellers = sellers.filter((s) => s.marketId === market.id);
   const mktOffers = offers
     .filter((o) => o.marketId === market.id && o.active)
     .map((offer) => ({ offer, product: products.find((p) => p.id === offer.productId) }))
-    .filter((x): x is { offer: (typeof offers)[number]; product: (typeof products)[number] } => Boolean(x.product))
+    .filter(
+      (x): x is { offer: (typeof offers)[number]; product: (typeof products)[number] } =>
+        Boolean(x.product && !x.product.id.includes('dup-check'))
+    )
     .filter((x) => (!selectedCat ? true : x.product.categoryId === selectedCat));
 
   const availableCategoryIds = Array.from(
@@ -111,25 +157,35 @@ export const MarketDetailPage: React.FC = () => {
         className="inline-flex items-center gap-1.5 text-xs font-medium text-[#48544E] hover:text-[#0F3D2E]"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
-        Back to All Calabar Markets
+        Back to Calabar Areas & Map
       </button>
 
-      {/* Market Hero Banner */}
+      {/* Hub Hero Banner */}
       <div className="bg-white border border-[#E4E4DD] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
         <div className="lg:col-span-5 aspect-[16/10] lg:aspect-auto bg-[#F2F1EC]">
           <SafeImage src={market.image} alt={market.name} className="w-full h-full object-cover" />
         </div>
         <div className="lg:col-span-7 p-6 lg:p-8 flex flex-col justify-center space-y-4">
-          <div className="text-xs text-[#0F3D2E] font-medium flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5" />
-            <span>{market.area} · Demo Data</span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs text-[#0F3D2E] font-medium flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5" />
+              <span>{market.area} · Calabar, Cross River State</span>
+            </div>
+            <a
+              href={buildGoogleMapsDirectionsUrl(coords, market.name)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold rounded-md"
+            >
+              <Navigation className="w-3.5 h-3.5" /> Open in Google Maps
+            </a>
           </div>
           <h1 className="font-display text-3xl font-bold text-[#141917]">{market.name}</h1>
           <p className="text-sm text-[#48544E] leading-relaxed">{market.locationDescription}</p>
           <div className="grid grid-cols-3 gap-4 pt-3 border-t border-[#E4E4DD]">
             <div>
               <p className="font-mono text-xl font-bold text-[#141917] tabular-nums">{mktSellers.length}</p>
-              <p className="text-xs text-[#6C7872]">Demo Sellers</p>
+              <p className="text-xs text-[#6C7872]">Listed Businesses</p>
             </div>
             <div>
               <p className="font-mono text-xl font-bold text-[#141917] tabular-nums">{mktOffers.length}</p>
@@ -137,16 +193,16 @@ export const MarketDetailPage: React.FC = () => {
             </div>
             <div>
               <p className="text-sm font-semibold text-[#141917]">{market.peakHours}</p>
-              <p className="text-xs text-[#6C7872]">Trading Hours</p>
+              <p className="text-xs text-[#6C7872]">Typical Hours</p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Market Sellers */}
+      {/* Hub Businesses */}
       <section className="space-y-4">
         <h2 className="font-display text-xl font-bold text-[#141917]">
-          Demo Sellers at {market.name}
+          Businesses in {market.name}
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {mktSellers.map((seller) => {
@@ -165,7 +221,12 @@ export const MarketDetailPage: React.FC = () => {
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold text-[#141917] truncate">{seller.businessName}</h3>
-                    <p className="text-xs text-[#6C7872]">{seller.stallNumber}</p>
+                    <p className="text-xs text-[#0F3D2E] font-medium">
+                      {seller.businessType ?? 'Traditional Market Stall'}
+                    </p>
+                    <p className="text-xs text-[#6C7872] truncate">
+                      {seller.address ?? seller.stallNumber}
+                    </p>
                     <div className="flex items-center gap-1.5 text-xs text-[#48544E] mt-1">
                       <Star className="w-3.5 h-3.5 fill-[#D97706] text-[#D97706]" />
                       <span className="font-medium text-[#141917]">{seller.rating.toFixed(1)}</span>
@@ -182,7 +243,7 @@ export const MarketDetailPage: React.FC = () => {
                     className="font-semibold text-[#0F3D2E] hover:underline inline-flex items-center gap-1"
                   >
                     <Store className="w-3.5 h-3.5" />
-                    View Stall
+                    View Storefront
                   </button>
                 </div>
               </div>
@@ -191,11 +252,11 @@ export const MarketDetailPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Market Product Listings */}
+      {/* Hub Product Listings */}
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="font-display text-xl font-bold text-[#141917]">
-            Products Available at {market.name}
+            Products Available in {market.name}
           </h2>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             <button

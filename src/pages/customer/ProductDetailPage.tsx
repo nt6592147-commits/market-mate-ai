@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,9 +6,17 @@ import {
   FileText,
   Flag,
   Heart,
+  MapPin,
+  MessageCircle,
+  MessageSquare,
+  Navigation,
+  Phone,
   Scale,
+  ShieldAlert,
+  ShieldCheck,
   ShoppingCart,
   Star,
+  Wine,
 } from 'lucide-react';
 import { ProductCard } from '../../components/ProductCard';
 import { QuoteRequestModal } from '../../components/QuoteRequestModal';
@@ -17,6 +25,13 @@ import { SimpleAreaChart } from '../../components/Charts';
 import { useApp } from '../../context/AppContext';
 import { formatNaira, formatRelativeTime, formatShortDate } from '../../utils/format';
 import { buildProductComparison } from '../../utils/priceComparison';
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildTelUrl,
+  buildWhatsAppUrl,
+  calculateDistanceKm,
+  getCoordinatesForArea,
+} from '../../utils/geoAndRetail';
 
 export const ProductDetailPage: React.FC = () => {
   const {
@@ -28,11 +43,15 @@ export const ProductDetailPage: React.FC = () => {
     markets,
     categories,
     reviews,
+    selectedLocation,
+    currentUser,
     savedProductIds,
     toggleSavedProduct,
     addToCart,
     submitReview,
     submitFlagReport,
+    submitCustomerEnquiry,
+    recordProductView,
   } = useApp();
 
   const product = products.find((p) => p.id === nav.param) ?? products[0];
@@ -48,16 +67,31 @@ export const ProductDetailPage: React.FC = () => {
   );
   const [quantity, setQuantity] = useState(1);
 
-  // Review & Flag forms
+  useEffect(() => {
+    recordProductView(product.id);
+    if (comparison.allOffers[0]) {
+      setSelectedOfferId(comparison.allOffers[0].id);
+    }
+  }, [product.id]);
+
+  // Review, Enquiry & Flag forms
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewError, setReviewError] = useState('');
   const [flagOpen, setFlagOpen] = useState(false);
   const [flagReason, setFlagReason] = useState('');
   const [quoteModalOpen, setQuoteModalOpen] = useState(false);
+  const [enquiryOpen, setEnquiryOpen] = useState(false);
+  const [enquiryMessage, setEnquiryMessage] = useState('');
 
   const activeOffer =
     comparison.allOffers.find((o) => o.id === selectedOfferId) ?? comparison.allOffers[0];
+
+  const userCoords = useMemo(() => getCoordinatesForArea(selectedLocation), [selectedLocation]);
+  const activeDistanceKm = useMemo(() => {
+    if (!activeOffer?.sellerCoordinates) return null;
+    return calculateDistanceKm(userCoords, activeOffer.sellerCoordinates);
+  }, [userCoords, activeOffer]);
 
   const isSaved = savedProductIds.includes(product.id);
   const productReviews = reviews.filter(
@@ -66,7 +100,12 @@ export const ProductDetailPage: React.FC = () => {
 
   const similarProducts = useMemo(() => {
     return products
-      .filter((p) => p.categoryId === product.categoryId && p.id !== product.id)
+      .filter(
+        (p) =>
+          p.categoryId === product.categoryId &&
+          p.id !== product.id &&
+          !p.id.includes('dup-check')
+      )
       .slice(0, 4)
       .map((p) => ({
         product: p,
@@ -99,11 +138,25 @@ export const ProductDetailPage: React.FC = () => {
     submitFlagReport({
       targetType: 'listing',
       targetId: activeOffer?.id ?? product.id,
-      targetName: `${product.name} (${activeOffer?.unit ?? product.defaultUnit}) — ${activeOffer?.marketName ?? 'Calabar'}`,
+      targetName: `${product.name} (${activeOffer?.specLabel ?? activeOffer?.unit ?? product.defaultUnit}) — ${activeOffer?.marketName ?? 'Calabar'}`,
       reason: flagReason.trim(),
     });
     setFlagReason('');
     setFlagOpen(false);
+  };
+
+  const handleEnquirySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOffer || !enquiryMessage.trim()) return;
+    submitCustomerEnquiry({
+      sellerId: activeOffer.sellerId,
+      productId: product.id,
+      productName: product.name,
+      channel: 'In-app Enquiry',
+      message: enquiryMessage.trim(),
+    });
+    setEnquiryMessage('');
+    setEnquiryOpen(false);
   };
 
   return (
@@ -114,25 +167,55 @@ export const ProductDetailPage: React.FC = () => {
         className="inline-flex items-center gap-1.5 text-xs font-medium text-[#48544E] hover:text-[#0F3D2E] mb-6"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
-        Back to Explore Products
+        Back to Discover Products
       </button>
 
-      {/* Main PDP Grid: Gallery Left + Contiguous Purchase Module Right */}
+      {/* Main PDP Grid: Gallery Left + Store Discovery & Purchase Module Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-6 space-y-6">
-          <div className="aspect-[4/3] bg-[#F2F1EC] rounded-xl overflow-hidden border border-[#E4E4DD]">
+          <div className="aspect-[4/3] bg-[#F2F1EC] rounded-xl overflow-hidden border border-[#E4E4DD] relative">
             <SafeImage src={product.image} alt={product.name} className="w-full h-full object-cover" />
+            {activeOffer?.sponsored && (
+              <span className="absolute top-3 left-3 px-2.5 py-1 rounded bg-[#141917]/85 text-[#F6E2B3] text-[11px] font-semibold">
+                Sponsored Placement
+              </span>
+            )}
           </div>
+
+          {/* Regulatory Compliance Notice for Pharmacy / Alcohol */}
+          {product.regulatoryType === 'otc_pharmacy' && (
+            <div className="bg-[#EEF4FF] border border-[#C7DAFF] rounded-lg p-4 flex items-start gap-2.5 text-xs text-[#1E3A8A]">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Verified Pharmacy — Over-the-Counter (OTC) Listing Only</p>
+                <p className="mt-0.5 leading-relaxed">
+                  MARKETMATE AI lists approved over-the-counter pharmacy products from verified Calabar pharmacies only. We do not provide medical diagnoses or sell prescription-only medication. Speak with the in-store pharmacist before use.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {product.regulatoryType === 'licensed_alcohol' && (
+            <div className="bg-[#FDF2F2] border border-[#F5C6CB] rounded-lg p-4 flex items-start gap-2.5 text-xs text-[#7F1D1D]">
+              <Wine className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">18+ Age Restriction — Licensed Retail Businesses Only</p>
+                <p className="mt-0.5 leading-relaxed">
+                  Alcoholic beverages are restricted to licensed Calabar retailers and must be purchased in person by adults aged 18 years and older. Valid identification may be requested in-store.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Simulated Historical Price Trend */}
           <div className="bg-white border border-[#E4E4DD] rounded-lg p-5">
             <div className="flex items-center justify-between gap-2 mb-3">
               <div>
                 <h2 className="text-sm font-semibold text-[#141917]">
-                  Simulated Price Trend ({product.defaultUnit})
+                  Price Trend ({product.defaultUnit})
                 </h2>
                 <p className="text-[11px] text-[#6C7872]">
-                  Simulated historical demo data across Calabar markets for reference only.
+                  Historical reference pricing across Calabar retail stores.
                 </p>
               </div>
               <button
@@ -145,20 +228,34 @@ export const ProductDetailPage: React.FC = () => {
             </div>
             <SimpleAreaChart
               data={product.priceHistory.map((pt) => ({ label: pt.date, value: pt.price }))}
-              ariaLabel={`Simulated price history chart for ${product.name}`}
+              ariaLabel={`Price history chart for ${product.name}`}
             />
           </div>
         </div>
 
-        {/* Right Contiguous Purchase Module */}
+        {/* Right Contiguous Store Discovery & Action Module */}
         <div className="lg:col-span-6 bg-white border border-[#E4E4DD] rounded-xl p-6 space-y-5">
           <div>
-            <div className="flex items-center gap-2 text-xs text-[#6C7872]">
+            <div className="flex items-center gap-2 text-xs text-[#6C7872] flex-wrap">
               <span>{category?.name}</span>
-              <span aria-hidden="true">·</span>
-              <span>Calabar, Nigeria</span>
-              <span aria-hidden="true">·</span>
-              <span>Demo Data</span>
+              {product.brand && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#141917]">{product.brand}</span>
+                </>
+              )}
+              {product.size && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{product.size}</span>
+                </>
+              )}
+              {product.packaging && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{product.packaging}</span>
+                </>
+              )}
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#141917] mt-1.5">
               {product.name}
@@ -167,13 +264,13 @@ export const ProductDetailPage: React.FC = () => {
           </div>
 
           {activeOffer && (
-            <div className="py-4 border-y border-[#E4E4DD] space-y-3">
-              <div className="flex items-baseline justify-between gap-4">
+            <div className="py-4 border-y border-[#E4E4DD] space-y-3.5">
+              <div className="flex items-baseline justify-between gap-4 flex-wrap">
                 <div>
                   <span className="font-mono text-3xl font-bold text-[#141917] tabular-nums">
                     {formatNaira(activeOffer.price)}
                   </span>
-                  <span className="text-sm text-[#48544E] ml-1.5">per {activeOffer.unit}</span>
+                  <span className="text-sm text-[#48544E] ml-1.5">per {activeOffer.specLabel}</span>
                 </div>
                 <span
                   className={`text-xs font-semibold ${
@@ -184,31 +281,133 @@ export const ProductDetailPage: React.FC = () => {
                         : 'text-[#B91C1C]'
                   }`}
                 >
-                  {activeOffer.availability} ({activeOffer.stockQuantity} available)
+                  Reported: {activeOffer.availability} ({activeOffer.stockQuantity} units)
                 </span>
               </div>
 
-              <div className="text-xs text-[#48544E] flex flex-wrap items-center gap-x-2 gap-y-1">
-                <button
-                  type="button"
-                  onClick={() => navigate({ page: 'seller-detail', param: activeOffer.sellerId })}
-                  className="font-semibold text-[#0F3D2E] hover:underline"
+              {/* Selected Physical Store Information */}
+              <div className="rounded-lg bg-[#FAF9F6] border border-[#E5E3DC] p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => navigate({ page: 'seller-detail', param: activeOffer.sellerId })}
+                        className="text-sm font-bold text-[#0F3D2E] hover:underline text-left"
+                      >
+                        {activeOffer.sellerName}
+                      </button>
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-white border border-[#E4E4DD] text-[#48544E] font-medium">
+                        {activeOffer.businessType}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#48544E] mt-1 flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-[#0F3D2E] shrink-0" />
+                      <span>{activeOffer.sellerAddress}</span>
+                    </p>
+                  </div>
+                  {activeDistanceKm !== null && (
+                    <span className="text-xs font-mono font-semibold text-[#0F3D2E] bg-[#E6F2EC] px-2 py-1 rounded whitespace-nowrap">
+                      {activeDistanceKm.toFixed(1)} km from {selectedLocation}
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-[11px] text-[#6C7872] flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <span className="inline-flex items-center gap-0.5 font-medium text-[#141917]">
+                    <Star className="w-3 h-3 fill-[#D97706] text-[#D97706]" />
+                    {activeOffer.sellerRating.toFixed(1)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#0F3D2E] font-medium">
+                    <ShieldCheck className="w-3 h-3" />
+                    {activeOffer.sellerVerification}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Updated {formatRelativeTime(activeOffer.lastUpdated)} ({activeOffer.freshness})
+                  </span>
+                </div>
+
+                {/* Primary Physical Retail Actions: Directions, WhatsApp, Call, Enquiry */}
+                <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                  <a
+                    href={buildGoogleMapsDirectionsUrl(activeOffer.sellerCoordinates, activeOffer.sellerName)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0F3D2E] hover:bg-[#16523E] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    Get Store Directions
+                  </a>
+                  <a
+                    href={buildWhatsAppUrl(
+                      activeOffer.sellerWhatsapp,
+                      `Hello ${activeOffer.sellerName}, I found ${product.name} (${formatNaira(activeOffer.price)} per ${activeOffer.specLabel}) on MARKETMATE AI. Is it currently available in-store?`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#E8F5EC] hover:bg-[#D5ECDC] text-[#0F5132] text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp Store
+                  </a>
+                  <a
+                    href={buildTelUrl(activeOffer.sellerPhone)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#DCDAD2] hover:border-[#0F3D2E] bg-white text-[#141917] text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    Call
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setEnquiryOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#DCDAD2] hover:border-[#0F3D2E] bg-white text-[#141917] text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Enquire
+                  </button>
+                </div>
+              </div>
+
+              {/* Inline Store Enquiry Form */}
+              {enquiryOpen && (
+                <form
+                  onSubmit={handleEnquirySubmit}
+                  className="bg-[#F8F7F4] border border-[#E4E4DD] rounded-lg p-4 space-y-3"
                 >
-                  {activeOffer.sellerName}
-                </button>
-                <span aria-hidden="true">·</span>
-                <span>{activeOffer.marketName}</span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-0.5 font-medium text-[#141917]">
-                  <Star className="w-3 h-3 fill-[#D97706] text-[#D97706]" />
-                  {activeOffer.sellerRating.toFixed(1)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{activeOffer.freshness} ({formatRelativeTime(activeOffer.lastUpdated)})</span>
-              </div>
+                  <p className="text-xs font-semibold text-[#141917]">
+                    Send In-Store Availability Enquiry to {activeOffer.sellerName}
+                    {currentUser ? ` (as ${currentUser.fullName})` : ''}
+                  </p>
+                  <textarea
+                    rows={2}
+                    required
+                    value={enquiryMessage}
+                    onChange={(e) => setEnquiryMessage(e.target.value)}
+                    placeholder={`Ask ${activeOffer.sellerName} about stock, expiry date, or store pickup...`}
+                    className="w-full bg-white border border-[#E4E4DD] rounded-md px-3 py-2 text-xs"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEnquiryOpen(false)}
+                      className="px-3 py-1.5 text-xs text-[#48544E]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 bg-[#0F3D2E] text-white text-xs font-semibold rounded-md"
+                    >
+                      Send Enquiry
+                    </button>
+                  </div>
+                </form>
+              )}
 
-              {/* Quantity & Purchase Buttons */}
-              <div className="pt-2 flex flex-wrap items-center gap-3">
+              {/* Optional Shopping List / Order Request Actions */}
+              <div className="pt-1 flex flex-wrap items-center gap-2.5">
                 <div className="inline-flex items-center border border-[#E4E4DD] rounded-md">
                   <button
                     type="button"
@@ -218,7 +417,7 @@ export const ProductDetailPage: React.FC = () => {
                   >
                     −
                   </button>
-                  <span className="px-3.5 py-2 text-sm font-mono font-semibold tabular-nums">
+                  <span className="px-3 py-2 text-sm font-mono font-semibold tabular-nums">
                     {quantity}
                   </span>
                   <button
@@ -235,17 +434,17 @@ export const ProductDetailPage: React.FC = () => {
                   type="button"
                   disabled={activeOffer.availability === 'Out of stock'}
                   onClick={() => addToCart(activeOffer.id, quantity)}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#0F3D2E] hover:bg-[#16523E] disabled:opacity-40 text-white text-sm font-semibold rounded-md transition-colors whitespace-nowrap"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 border border-[#0F3D2E] bg-[#F2F8F5] hover:bg-[#E6F2EC] disabled:opacity-40 text-[#0F3D2E] text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
                 >
-                  <ShoppingCart className="w-4 h-4" />
-                  Add to Cart · {formatNaira(activeOffer.price * quantity)}
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  Add to Basket · {formatNaira(activeOffer.price * quantity)}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleSavedProduct(product.id)}
                   aria-label={isSaved ? 'Remove from saved' : 'Save product'}
-                  className={`p-2.5 rounded-md border border-[#E4E4DD] transition-colors ${
+                  className={`p-2 rounded-md border border-[#E4E4DD] transition-colors ${
                     isSaved ? 'text-[#B91C1C] bg-red-50/50' : 'text-[#48544E] hover:text-[#141917]'
                   }`}
                 >
@@ -253,7 +452,7 @@ export const ProductDetailPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-2.5 pt-1">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={activeOffer.availability === 'Out of stock'}
@@ -261,39 +460,39 @@ export const ProductDetailPage: React.FC = () => {
                     addToCart(activeOffer.id, quantity);
                     navigate({ page: 'checkout' });
                   }}
-                  className="flex-1 px-4 py-2 border border-[#0F3D2E] text-[#0F3D2E] hover:bg-[#F2F8F5] text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
+                  className="px-3.5 py-2 border border-[#E4E4DD] text-[#141917] hover:border-[#0F3D2E] text-xs font-medium rounded-md transition-colors whitespace-nowrap"
                 >
-                  Request Order Now
+                  Reserve / Order Request
                 </button>
                 <button
                   type="button"
                   onClick={() => setQuoteModalOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 border border-[#0F3D2E]/30 bg-[#F2F8F5] hover:bg-[#E6F2EC] text-[#0F3D2E] text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-[#E4E4DD] text-[#141917] hover:border-[#0F3D2E] text-xs font-medium rounded-md transition-colors whitespace-nowrap"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  Request Custom Quote
+                  Request Bulk Quote
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate({ page: 'compare', param: product.id })}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 border border-[#E4E4DD] text-[#141917] hover:bg-[#F8F7F4] text-xs font-medium rounded-md transition-colors whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 border border-[#E4E4DD] text-[#141917] hover:border-[#0F3D2E] text-xs font-medium rounded-md transition-colors whitespace-nowrap"
                 >
                   <Scale className="w-3.5 h-3.5" />
-                  Compare All Offers
+                  Compare All Stores
                 </button>
               </div>
             </div>
           )}
 
-          {/* Available Seller Offers Grouped by Equivalent Measurement Units */}
+          {/* Available Business Offers Grouped Strictly by Equivalent Spec & Size */}
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-[#141917]">
-                Available Demo Seller Offers ({comparison.allOffers.length})
+                Calabar Businesses Carrying This Product ({comparison.allOffers.length})
               </h2>
               {comparison.hasMixedUnits && (
                 <span className="text-[11px] text-[#B45309] font-medium">
-                  Multiple units listed
+                  Multiple sizes / units
                 </span>
               )}
             </div>
@@ -302,18 +501,18 @@ export const ProductDetailPage: React.FC = () => {
               <div className="bg-[#FAF6EE] border border-[#EBDDC2] rounded-md p-3 text-xs text-[#78490E] flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Sellers list this product in different measurement units ({comparison.unitGroups.map((g) => g.unit).join(', ')}). Only compare prices within the same unit group below.
+                  Stores list different sizes or measurement units ({comparison.unitGroups.map((g) => g.specLabel).join(', ')}). Prices are only compared across identical specifications below.
                 </span>
               </div>
             )}
 
             {comparison.unitGroups.map((group) => (
-              <div key={group.unit} className="space-y-2">
+              <div key={group.specKey} className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-[#6C7872]">
-                  <span className="font-semibold text-[#141917]">Unit: {group.unit}</span>
+                  <span className="font-semibold text-[#141917]">Spec: {group.specLabel}</span>
                   {group.maxSavings > 0 && (
                     <span className="text-[#15803D] font-medium tabular-nums">
-                      Up to {formatNaira(group.maxSavings)} difference across {group.comparableCount} offers
+                      Save up to {formatNaira(group.maxSavings)} across {group.comparableCount} stores
                     </span>
                   )}
                 </div>
@@ -322,47 +521,92 @@ export const ProductDetailPage: React.FC = () => {
                   {group.offers.map((offer) => {
                     const selected = activeOffer?.id === offer.id;
                     const isLowest = group.comparableCount > 1 && group.lowestOffer.id === offer.id;
+                    const distKm = calculateDistanceKm(userCoords, offer.sellerCoordinates);
                     return (
-                      <button
+                      <div
                         key={offer.id}
-                        type="button"
-                        onClick={() => setSelectedOfferId(offer.id)}
-                        className={`w-full text-left p-3.5 flex items-center justify-between gap-3 transition-colors ${
+                        className={`p-3.5 transition-colors ${
                           selected ? 'bg-[#F2F8F5]' : 'bg-white hover:bg-[#F8F7F4]'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#141917] truncate">
-                              {offer.sellerName}
-                            </span>
-                            {isLowest && (
-                              <span className="text-[11px] font-semibold text-[#15803D] whitespace-nowrap">
-                                Lowest for {group.unit}
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOfferId(offer.id)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-semibold text-[#141917]">
+                                {offer.sellerName}
                               </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#6C7872] mt-0.5 flex items-center gap-1.5 flex-wrap">
-                            <span>{offer.marketName}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{offer.availability}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{offer.freshness}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{formatRelativeTime(offer.lastUpdated)}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2F1EC] text-[#48544E]">
+                                {offer.businessType}
+                              </span>
+                              {offer.sponsored && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FDF6E7] text-[#9A6300] font-semibold">
+                                  Sponsored
+                                </span>
+                              )}
+                              {isLowest && (
+                                <span className="text-[11px] font-semibold text-[#15803D] whitespace-nowrap">
+                                  Lowest for {group.specLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#6C7872] mt-1 flex items-center gap-1.5 flex-wrap">
+                              <span>{offer.sellerZone}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-[#0F3D2E] font-medium">
+                                {distKm.toFixed(1)} km
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{offer.availability}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>Updated {formatRelativeTime(offer.lastUpdated)}</span>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <div className="text-right">
+                              <div className="font-mono text-sm font-bold text-[#141917] tabular-nums">
+                                {formatNaira(offer.price)}
+                              </div>
+                              <div className="text-[11px] text-[#6C7872]">per {offer.unit}</div>
+                            </div>
+                            {selected && <Check className="w-4 h-4 text-[#0F3D2E]" />}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <div className="text-right">
-                            <div className="font-mono text-sm font-bold text-[#141917] tabular-nums">
-                              {formatNaira(offer.price)}
-                            </div>
-                            <div className="text-[11px] text-[#6C7872]">per {offer.unit}</div>
-                          </div>
-                          {selected && <Check className="w-4 h-4 text-[#0F3D2E]" />}
+                        <div className="mt-2 pt-2 border-t border-[#EAE9E2] flex flex-wrap items-center gap-2">
+                          <a
+                            href={buildGoogleMapsDirectionsUrl(offer.sellerCoordinates, offer.sellerName)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F3D2E] hover:underline"
+                          >
+                            <Navigation className="w-3 h-3" /> Directions
+                          </a>
+                          <span className="text-[#D4D3CC]">·</span>
+                          <a
+                            href={buildWhatsAppUrl(
+                              offer.sellerWhatsapp,
+                              `Hello ${offer.sellerName}, is ${product.name} (${formatNaira(offer.price)}) available?`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F5132] hover:underline"
+                          >
+                            <MessageCircle className="w-3 h-3" /> WhatsApp
+                          </a>
+                          <span className="text-[#D4D3CC]">·</span>
+                          <a
+                            href={buildTelUrl(offer.sellerPhone)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#48544E] hover:text-[#141917]"
+                          >
+                            <Phone className="w-3 h-3" /> {offer.sellerPhone}
+                          </a>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -376,7 +620,7 @@ export const ProductDetailPage: React.FC = () => {
               onClick={() => navigate({ page: 'price-reports', param: product.id })}
               className="text-[#0F3D2E] font-medium hover:underline"
             >
-              Observed a different price? Submit a price report
+              Observed a different in-store price? Submit price report
             </button>
             <button
               type="button"
@@ -399,7 +643,7 @@ export const ProductDetailPage: React.FC = () => {
                 required
                 value={flagReason}
                 onChange={(e) => setFlagReason(e.target.value)}
-                placeholder="Describe what seems inaccurate (e.g., outdated price, unclear unit)..."
+                placeholder="Describe what seems inaccurate (e.g., outdated price, wrong size/spec)..."
                 className="w-full bg-white border border-[#E4E4DD] rounded-md p-2.5 text-xs"
               />
               <div className="flex justify-end gap-2">
@@ -426,11 +670,11 @@ export const ProductDetailPage: React.FC = () => {
       <section className="mt-14 grid grid-cols-1 lg:grid-cols-12 gap-8">
         <div className="lg:col-span-7 space-y-4">
           <h2 className="font-display text-xl font-bold text-[#141917]">
-            Customer Reviews ({productReviews.length}) · Demo Data
+            Shopper Reviews ({productReviews.length})
           </h2>
           {productReviews.length === 0 ? (
             <div className="bg-white border border-[#E4E4DD] rounded-lg p-6 text-sm text-[#6C7872]">
-              No reviews yet for this product. Share your demo feedback on the right.
+              No reviews yet for this product. Share your in-store shopping experience on the right.
             </div>
           ) : (
             <div className="space-y-3">
@@ -444,7 +688,6 @@ export const ProductDetailPage: React.FC = () => {
                     {Array.from({ length: rev.rating }).map((_, i) => (
                       <Star key={i} className="w-3.5 h-3.5 fill-current" />
                     ))}
-                    <span className="text-[#6C7872] ml-1.5">Demo Review</span>
                   </div>
                   <p className="text-sm text-[#48544E] leading-relaxed">{rev.comment}</p>
                 </div>
@@ -455,7 +698,7 @@ export const ProductDetailPage: React.FC = () => {
 
         <div className="lg:col-span-5">
           <form onSubmit={handleReviewSubmit} className="bg-white border border-[#E4E4DD] rounded-lg p-5 space-y-4">
-            <h3 className="font-display text-base font-bold text-[#141917]">Write a Review</h3>
+            <h3 className="font-display text-base font-bold text-[#141917]">Write a Shopper Review</h3>
             <div>
               <label className="block text-xs font-medium text-[#48544E] mb-1.5">Rating</label>
               <div className="flex items-center gap-1.5">
@@ -481,7 +724,7 @@ export const ProductDetailPage: React.FC = () => {
                 rows={3}
                 value={reviewComment}
                 onChange={(e) => setReviewComment(e.target.value)}
-                placeholder="Share quality, measurement accuracy, or pickup experience..."
+                placeholder="Share product quality, price accuracy, or in-store pickup experience..."
                 className="w-full bg-[#F8F7F4] border border-[#E4E4DD] rounded-md p-3 text-sm"
               />
               {reviewError && <p className="text-xs text-[#B91C1C] mt-1">{reviewError}</p>}
@@ -499,7 +742,7 @@ export const ProductDetailPage: React.FC = () => {
       {/* Similar Products */}
       {similarProducts.length > 0 && (
         <section className="mt-14">
-          <h2 className="font-display text-xl font-bold text-[#141917] mb-5">Similar Products</h2>
+          <h2 className="font-display text-xl font-bold text-[#141917] mb-5">Similar Products in Calabar</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {similarProducts.map(({ product: p, offer: o }) => (
               <ProductCard key={p.id} product={p} offer={o} />
